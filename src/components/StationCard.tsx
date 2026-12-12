@@ -1,0 +1,94 @@
+import { Star } from 'lucide-react';
+import type { ArrivalItem, Station } from '../types';
+import { RouteBullet } from './RouteBullet';
+import { formatDistance, formatMinutesAway } from '../utils/transit';
+
+interface StationCardProps {
+  station: Station;
+  nextArrivals: ArrivalItem[];
+  distanceMiles: number | null;
+  isFavorite: boolean;
+  nowMs: number;
+  onSelect: (stationId: string) => void;
+  onToggleFavorite: (stationId: string) => void;
+}
+
+export function StationCard({
+  station,
+  nextArrivals,
+  distanceMiles,
+  isFavorite,
+  nowMs,
+  onSelect,
+  onToggleFavorite,
+}: StationCardProps) {
+  const nowSec = Math.floor(nowMs / 1000);
+  const upcoming = nextArrivals.filter((a) => a.arrivalTime >= nowSec - 25).slice(0, 3);
+
+  return (
+    <div
+      className="station-card"
+      role="button"
+      tabIndex={0}
+      onClick={() => onSelect(station.id)}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          onSelect(station.id);
+        }
+      }}
+    >
+      <div className="station-card-top">
+        <div className="station-card-info">
+          <div className="station-card-name">{station.name}</div>
+          <div className="station-card-meta">
+            <span>{station.borough}</span>
+            {distanceMiles !== null && distanceMiles <= 40 && (
+              <>
+                <span>&middot;</span>
+                <span>{formatDistance(distanceMiles)}</span>
+              </>
+            )}
+          </div>
+        </div>
+        <button
+          type="button"
+          className={`fav-star-btn ${isFavorite ? 'is-fav' : ''}`}
+          aria-label={isFavorite ? `Remove ${station.name} from favorites` : `Favorite ${station.name}`}
+          aria-pressed={isFavorite}
+          onClick={(e) => {
+            e.stopPropagation();
+            onToggleFavorite(station.id);
+          }}
+        >
+          <Star size={16} fill={isFavorite ? 'currentColor' : 'none'} />
+        </button>
+      </div>
+
+      <div className="station-card-bullets">
+        {station.routes.map((rid) => (
+          <RouteBullet key={rid} routeId={rid} size="sm" />
+        ))}
+      </div>
+
+      {upcoming.length > 0 && (
+        <div className="mini-arrivals">
+          {upcoming.map((arr) => {
+            const eta = formatMinutesAway(arr.arrivalTime, nowMs);
+            return (
+              <div key={`${arr.tripId}-${arr.direction}`} className="mini-arrival-row">
+                <div className="mini-arrival-left">
+                  <RouteBullet routeId={arr.routeId} size="sm" />
+                  <span className="mini-arrival-dest">{arr.destination}</span>
+                </div>
+                <span className={`mini-arrival-time ${eta.imminent ? 'imminent' : ''}`}>
+                  {eta.text}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}

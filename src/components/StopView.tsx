@@ -1,0 +1,370 @@
+import { useEffect, useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowDown,
+  ArrowLeft,
+  ArrowUp,
+  ChevronDown,
+  ChevronRight,
+  ChevronUp,
+  MapPin,
+  RefreshCw,
+  Star,
+} from 'lucide-react';
+import type { ArrivalItem, Station } from '../types';
+import { buildStationDepartures, type LiveClientSnapshot } from '../services/mtaClient';
+import { RouteBullet } from './RouteBullet';
+import {
+  formatClockTime,
+  formatDistance,
+  formatMinutesAway,
+  haversineMiles,
+} from '../utils/transit';
+import type { UserLocation } from './SubwayMap';
+
+interface StopViewProps {
+  station: Station;
+  allStationsById: Map<string, Station>;
+  liveData: LiveClientSnapshot | null;
+  isRefreshing: boolean;
+  isFavorite: boolean;
+  userLocation: UserLocation | null;
+  nowMs: number;
+  onBack: () => void;
+  onRefresh: () => void;
+  onToggleFavorite: (stationId: string) => void;
+  onSelectStation: (stationId: string) => void;
+}
+
+function formatStatusLabel(item: ArrivalItem): string {
+  if (item.status === 'STOPPED_AT') return 'At platform';
+  if (item.status === 'INCOMING_AT') return 'Approaching';
+  if (item.currentStopName) return `Near ${item.currentStopName}`;
+  return 'Scheduled';
+}
+
+export function StopView({
+  station,
+  allStationsById,
+  liveData,
+  isRefreshing,
+  isFavorite,
+  userLocation,
+  nowMs,
+  onBack,
+  onRefresh,
+  onToggleFavorite,
+  onSelectStation,
+}: StopViewProps) {
+  const [routeFilter, setRouteFilter] = useState<string | null>(null);
+  const [alertsExpanded, setAlertsExpanded] = useState(false);
+
+  useEffect(() => {
+    setRouteFilter(null);
+    setAlertsExpanded(false);
+  }, [station.id]);
+
+  const data = useMemo(() => {
+    if (!liveData) return null;
+    return buildStationDepartures(station, liveData);
+  }, [station, liveData]);
+
+  const distanceText = useMemo(() => {
+    if (!userLocation) return null;
+    const mi = haversineMiles(userLocation.lat, userLocation.lon, station.lat, station.lon);
+    if (mi > 40) return null;
+    return formatDistance(mi);
+  }, [userLocation, station.lat, station.lon]);
+
+  const filterArrivals = (items: ArrivalItem[]) => {
+    const nowSec = Math.floor(nowMs / 1000);
+    return items
+      .filter((item) => item.arrivalTime >= nowSec - 25)
+      .filter((item) => {
+        if (!routeFilter) return true;
+        if (item.routeId === routeFilter) return true;
+        if (routeFilter === '6' && item.routeId === '6X') return true;
+        if (routeFilter === '7' && item.routeId === '7X') return true;
+        if (routeFilter === 'F' && item.routeId === 'FX') return true;
+        return false;
+      })
+      .slice(0, 10);
+  };
+
+  const northbound = useMemo(
+    () => filterArrivals(data?.northbound ?? []),
+    [data?.northbound, routeFilter, nowMs]
+  );
+  const southbound = useMemo(
+    () => filterArrivals(data?.southbound ?? []),
+    [data?.southbound, routeFilter, nowMs]
+  );
+
+  const transferStations = useMemo(
+    () =>
+      station.transfers
+        .map((tid) => allStationsById.get(tid))
+        .filter((s): s is Station => Boolean(s)),
+    [station.transfers, allStationsById]
+  );
+
+  const updatedSecAgo = data
+    ? Math.max(0, Math.floor((nowMs - data.updatedAt) / 1000))
+    : null;
+
+  return (
+    <div className="stop-view" id="stop-departures-view">
+      {/* Top Bar: Back + Favorite */}
+      <div className="stop-view-topbar">
+        <button
+          id="btn-back-to-map"
+          type="button"
+          className="back-btn"
+          onClick={onBack}
+        >
+          <ArrowLeft size={15} />
+          <span>Map</span>
+        </button>
+
+        <div className="header-actions">
+          <button
+            id="btn-refresh-stop"
+            type="button"
+            className={`icon-btn ${isRefreshing ? 'spinning' : ''}`}
+            onClick={onRefresh}
+            title="Refresh arrivals"
+            aria-label="Refresh arrivals"
+          >
+            <RefreshCw size={15} />
+          </button>
+
+          <button
+            id="btn-toggle-favorite"
+            type="button"
+            className={`favorite-pill-btn ${isFavorite ? 'is-fav' : ''}`}
+            onClick={() => onToggleFavorite(station.id)}
+            aria-pressed={isFavorite}
+          >
+            <Star size={14} fill={isFavorite ? 'currentColor' : 'none'} />
+            <span>{isFavorite ? 'Favorited' : 'Favorite'}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Station Hero */}
+      <div className="stop-view-hero">
+        <h2 className="stop-view-title">{station.name}</h2>
+        <div className="stop-view-subtitle">
+          <span>{station.borough}</span>
+          {distanceText && (
+            <>
+              <span>&middot;</span>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                <MapPin size={12} />
+                {distanceText}
+              </span>
+            </>
+          )}
+          {updatedSecAgo !== null && (
+            <>
+              <span>&middot;</span>
+              <span>Updated {updatedSecAgo < 3 ? 'just now' : `${updatedSecAgo}s ago`}</span>
+            </>
+          )}
+        </div>
+
+        {/* Interactive Route Filter inside Stop View */}
+        <div className="stop-view-route-filter" role="group" aria-label="Filter arrivals by line">
+          {station.routes.map((rid) => {
+            const active = routeFilter === rid;
+            const dimmed = routeFilter !== null && !active;
+            return (
+              <button
+                key={rid}
+                type="button"
+                className={`stop-route-toggle ${active ? 'active' : ''} ${dimmed ? 'dimmed' : ''}`}
+                onClick={() => setRouteFilter(active ? null : rid)}
+                title={active ? 'Show all lines' : `Filter to ${rid} train`}
+              >
+                <RouteBullet routeId={rid} size="md" />
+              </button>
+            );
+          })}
+          {routeFilter && (
+            <button
+              type="button"
+              className="section-action"
+              onClick={() => setRouteFilter(null)}
+            >
+              All lines
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Live Arrivals Body */}
+      <div className="stop-view-body">
+        {/* Active MTA Service Alerts for this station */}
+        {data && data.alerts.length > 0 && (
+          <div className="alerts-card">
+            <button
+              type="button"
+              className="alerts-toggle"
+              onClick={() => setAlertsExpanded((v) => !v)}
+              aria-expanded={alertsExpanded}
+            >
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+                <AlertTriangle size={14} />
+                <span>
+                  {data.alerts.length} Active MTA Service {data.alerts.length === 1 ? 'Alert' : 'Alerts'}
+                </span>
+              </span>
+              {alertsExpanded ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+            </button>
+            {alertsExpanded && (
+              <div className="alerts-list">
+                {data.alerts.map((al) => (
+                  <div key={al.id} className="alert-item">
+                    <div className="alert-item-header">{al.header}</div>
+                    {al.description && <div>{al.description}</div>}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Northbound / Uptown Board */}
+        <section className="direction-board" aria-label="Northbound departures">
+          <div className="direction-header">
+            <div className="direction-title">
+              <ArrowUp size={14} />
+              <span>Northbound / Uptown</span>
+            </div>
+            <div className="direction-sub" title={station.northLabel}>
+              {station.northLabel}
+            </div>
+          </div>
+
+          <div className="arrival-rows">
+            {!data ? (
+              <div className="empty-arrivals">Loading live MTA arrivals&hellip;</div>
+            ) : northbound.length === 0 ? (
+              <div className="empty-arrivals">No upcoming northbound trains reported</div>
+            ) : (
+              northbound.map((item) => {
+                const eta = formatMinutesAway(item.arrivalTime, nowMs);
+                return (
+                  <div key={`${item.tripId}-${item.stopId}`} className="arrival-row">
+                    <div className="arrival-left">
+                      <RouteBullet routeId={item.routeId} size="md" />
+                      <div className="arrival-info">
+                        <div className="arrival-dest">{item.destination}</div>
+                        <div className="arrival-status">
+                          <span
+                            className={
+                              item.status === 'STOPPED_AT' || item.status === 'INCOMING_AT'
+                                ? 'status-tag'
+                                : undefined
+                            }
+                          >
+                            {formatStatusLabel(item)}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                    <div className="arrival-right">
+                      <div className={`arrival-countdown ${eta.imminent ? 'imminent' : ''}`}>
+                        {eta.text}
+                      </div>
+                      <div className="arrival-clock">{formatClockTime(item.arrivalTime)}</div>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </section>
+
+        {/* Southbound / Downtown Board */}
+        <section className="direction-board" aria-label="Southbound departures">
+          <div className="direction-header">
+            <div className="direction-title">
+              <ArrowDown size={14} />
+              <span>Southbound / Downtown</span>
+            </div>
+            <div className="direction-sub" title={station.southLabel}>
+              {station.southLabel}
+            </div>
+          </div>
+
+          <div className="arrival-rows">
+            {!data ? (
+              <div className="empty-arrivals">Loading live MTA arrivals&hellip;</div>
+            ) : southbound.length === 0 ? (
+              <div className="empty-arrivals">No upcoming southbound trains reported</div>
+            ) : (
+              southbound.map((item) => {
+                const eta = formatMinutesAway(item.arrivalTime, nowMs);
+                return (
+                  <div key={`${item.tripId}-${item.stopId}`} className="arrival-row">
+                    <div className="arrival-left">
+                      <RouteBullet routeId={item.routeId} size="md" />
+                      <div className="arrival-info">
+                        <div className="arrival-dest">{item.destination}</div>
+                        <div className="arrival-status">
+                          <span
+                            className={
+                              item.status === 'STOPPED_AT' || item.status === 'INCOMING_AT'
+                                ? 'status-tag'
+                                : undefined
+                            }
+                          >
+                            {formatStatusLabel(item)}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                    <div className="arrival-right">
+                      <div className={`arrival-countdown ${eta.imminent ? 'imminent' : ''}`}>
+                        {eta.text}
+                      </div>
+                      <div className="arrival-clock">{formatClockTime(item.arrivalTime)}</div>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </section>
+
+        {/* Linked Free Transfers */}
+        {transferStations.length > 0 && (
+          <div className="transfers-box">
+            <h3 className="section-label">Free In-System Transfers</h3>
+            {transferStations.map((tr) => (
+              <button
+                key={tr.id}
+                type="button"
+                className="transfer-btn"
+                onClick={() => onSelectStation(tr.id)}
+              >
+                <div>
+                  <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--ink-primary)' }}>
+                    {tr.name}
+                  </div>
+                  <div className="station-card-bullets" style={{ marginTop: 5 }}>
+                    {tr.routes.map((r) => (
+                      <RouteBullet key={r} routeId={r} size="sm" />
+                    ))}
+                  </div>
+                </div>
+                <ChevronRight size={16} color="var(--ink-muted)" />
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

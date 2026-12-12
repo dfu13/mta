@@ -1,0 +1,118 @@
+export interface RouteMeta {
+  id: string;
+  shortName: string;
+  longName: string;
+  color: string;
+  textColor: string;
+  feed: string;
+}
+
+export interface Station {
+  id: string;
+  name: string;
+  lat: number;
+  lon: number;
+  borough: string;
+  stopIds: string[];
+  routes: string[];
+  northLabel: string;
+  southLabel: string;
+  transfers: string[];
+}
+
+export interface ParentStop {
+  id: string;
+  name: string;
+  lat: number;
+  lon: number;
+  stationId: string;
+}
+
+export interface LineFeature {
+  type: 'Feature';
+  properties: {
+    routeId: string;
+    color: string;
+    shapeId: string;
+  };
+  geometry: {
+    type: 'LineString';
+    coordinates: [number, number][];
+  };
+}
+
+export interface StaticSubwayData {
+  routes: Record<string, RouteMeta>;
+  stations: Station[];
+  stops: Record<string, ParentStop>;
+  lines: {
+    type: 'FeatureCollection';
+    features: LineFeature[];
+  };
+}
+
+export type TrainStatus = 'STOPPED_AT' | 'INCOMING_AT' | 'IN_TRANSIT_TO';
+
+export interface LiveTrain {
+  tripId: string;
+  routeId: string;
+  direction: 'N' | 'S';
+  destination: string;
+  status: TrainStatus;
+  lat: number;
+  lon: number;
+  bearing: number;
+  prevLat: number;
+  prevLon: number;
+  nextLat: number;
+  nextLon: number;
+  depTime: number;
+  arrTime: number;
+  nextStationId: string;
+  nextStationName: string;
+  upcomingStops: {
+    stationId: string;
+    name: string;
+    arrivalTime: number;
+  }[];
+}
+
+export interface ArrivalItem {
+  tripId: string;
+  routeId: string;
+  direction: 'N' | 'S';
+  destination: string;
+  arrivalTime: number;
+  departureTime: number;
+  stopId: string;
+  status: TrainStatus | 'SCHEDULED';
+  currentStopName?: string;
+}
+
+export interface ServiceAlert {
+  id: string;
+  header: string;
+  description: string;
+  routes: string[];
+  stations: string[];
+  effect: string;
+}
+
+export interface LiveFeedResponse {
+  updatedAt: number;
+  feedsHealthy: number;
+  feedsTotal: number;
+  trainCount: number;
+  trains: LiveTrain[];
+  nextByStation: Record<string, ArrivalItem[]>;
+  alerts: ServiceAlert[];
+}
+
+export interface StationDeparturesResponse {
+  updatedAt: number;
+  station: Station;
+  northbound: ArrivalItem[];
+  southbound: ArrivalItem[];
+  alerts: ServiceAlert[];
+  approachingTrains: LiveTrain[];
+}
