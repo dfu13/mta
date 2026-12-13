@@ -94,6 +94,9 @@ export function StopView({
         if (!routeFilter) return true;
         if (item.routeId === routeFilter) return true;
         if (routeFilter === 'PATH' && item.routeId.startsWith('PATH')) return true;
+        if ((routeFilter === 'PATH_BLU' || routeFilter === 'PATH_YEL') && item.routeId === 'PATH_BLU_YEL') {
+          return true;
+        }
         if (routeFilter === '6' && item.routeId === '6X') return true;
         if (routeFilter === '7' && item.routeId === '7X') return true;
         if (routeFilter === 'F' && item.routeId === 'FX') return true;

@@ -46,6 +46,7 @@ function buildStationPlatformsGeoJson(
       borough: string;
       routesStr: string;
       isHub: number;
+      isPath: number;
       isFav: number;
       isSelected: number;
       matchesFilter: number;
@@ -62,6 +63,7 @@ function buildStationPlatformsGeoJson(
       borough: st.borough,
       routesStr: st.routes.join(' '),
       isHub: st.routes.length >= 3 || st.platforms.length > 1 ? 1 : 0,
+      isPath: st.id.startsWith('PATH_') ? 1 : 0,
       isFav: favoriteIds.has(st.id) ? 1 : 0,
       isSelected: selectedStationId === st.id ? 1 : 0,
       matchesFilter: matches ? 1 : 0,
@@ -245,11 +247,12 @@ export function SubwayMap({
         ['*', ['get', 'offsetSlot'], 5.8],
       ];
 
-      // 1. Track line white casing (offset to match parallel lanes)
+      // 1. MTA solid track line white casing (offset to match parallel lanes)
       map.addLayer({
         id: 'subway-lines-casing',
         type: 'line',
         source: 'subway-lines',
+        filter: ['!=', ['get', 'system'], 'PATH'],
         layout: { 'line-join': 'round', 'line-cap': 'round' },
         paint: {
           'line-color': '#ffffff',
@@ -259,17 +262,49 @@ export function SubwayMap({
         },
       });
 
-      // 2. Parallel colored MTA trunk lines
+      // 2. MTA solid colored trunk lines
       map.addLayer({
         id: 'subway-lines-stroke',
         type: 'line',
         source: 'subway-lines',
+        filter: ['!=', ['get', 'system'], 'PATH'],
         layout: { 'line-join': 'round', 'line-cap': 'round' },
         paint: {
           'line-color': ['get', 'color'],
           'line-width': ['interpolate', ['linear'], ['zoom'], 10, 2.1, 13, 3.3, 16, 4.6],
           'line-offset': offsetExpr,
           'line-opacity': ['case', ['==', ['get', 'matchesFilter'], 1], 0.96, 0.14],
+        },
+      });
+
+      // 2b. PATH dotted track white backing halo for crisp visibility over streets & water
+      map.addLayer({
+        id: 'path-lines-casing',
+        type: 'line',
+        source: 'subway-lines',
+        filter: ['==', ['get', 'system'], 'PATH'],
+        layout: { 'line-join': 'round', 'line-cap': 'butt' },
+        paint: {
+          'line-color': '#ffffff',
+          'line-width': ['interpolate', ['linear'], ['zoom'], 10, 3.8, 13, 5.4, 16, 7.2],
+          'line-offset': offsetExpr,
+          'line-opacity': ['case', ['==', ['get', 'matchesFilter'], 1], 0.85, 0.12],
+        },
+      });
+
+      // 2c. PATH official 4-color dotted tracks
+      map.addLayer({
+        id: 'path-lines-stroke',
+        type: 'line',
+        source: 'subway-lines',
+        filter: ['==', ['get', 'system'], 'PATH'],
+        layout: { 'line-join': 'round', 'line-cap': 'butt' },
+        paint: {
+          'line-color': ['get', 'color'],
+          'line-width': ['interpolate', ['linear'], ['zoom'], 10, 2.4, 13, 3.6, 16, 5.0],
+          'line-dasharray': [1.25, 1.2],
+          'line-offset': offsetExpr,
+          'line-opacity': ['case', ['==', ['get', 'matchesFilter'], 1], 0.98, 0.14],
         },
       });
 
@@ -325,7 +360,7 @@ export function SubwayMap({
         },
       });
 
-      // 6. Station platform dots
+      // 6. Station platform dots (MTA = white fill / black ring; PATH = full solid black / crisp white ring)
       map.addLayer({
         id: 'stations-dots',
         type: 'circle',
@@ -336,16 +371,18 @@ export function SubwayMap({
             ['linear'],
             ['zoom'],
             10,
-            ['case', ['==', ['get', 'isHub'], 1], 3.3, 2.2],
+            ['case', ['==', ['get', 'isPath'], 1], 3.4, ['==', ['get', 'isHub'], 1], 3.3, 2.2],
             13,
-            ['case', ['==', ['get', 'isHub'], 1], 5.4, 4.0],
+            ['case', ['==', ['get', 'isPath'], 1], 5.4, ['==', ['get', 'isHub'], 1], 5.4, 4.0],
             16,
-            ['case', ['==', ['get', 'isHub'], 1], 7.8, 6.0],
+            ['case', ['==', ['get', 'isPath'], 1], 7.8, ['==', ['get', 'isHub'], 1], 7.8, 6.0],
           ],
           'circle-color': [
             'case',
             ['==', ['get', 'isSelected'], 1],
             '#0062CF',
+            ['==', ['get', 'isPath'], 1],
+            '#111318',
             ['==', ['get', 'isFav'], 1],
             '#FFF5E0',
             '#FFFFFF',
@@ -354,11 +391,13 @@ export function SubwayMap({
             'case',
             ['==', ['get', 'isSelected'], 1],
             '#FFFFFF',
+            ['==', ['get', 'isPath'], 1],
+            ['case', ['==', ['get', 'isFav'], 1], '#D98200', '#FFFFFF'],
             ['==', ['get', 'isFav'], 1],
             '#D98200',
             '#111318',
           ],
-          'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 10, 1.1, 13, 1.8, 16, 2.2],
+          'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 10, 1.2, 13, 1.9, 16, 2.3],
           'circle-opacity': ['case', ['==', ['get', 'matchesFilter'], 1], 1, 0.24],
           'circle-stroke-opacity': ['case', ['==', ['get', 'matchesFilter'], 1], 1, 0.24],
         },

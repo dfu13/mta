@@ -61,27 +61,36 @@ def rdp(points, eps=0.00009):
         return left[:-1] + right
     return [points[0], points[-1]]
 
-def chaikin_smooth(pts, iterations=2):
-    """Smooth polygonal corners into clean organic transit curves while pinning endpoints."""
+def gentle_round_corners(pts):
+    """Very light corner rounding (15%/85%) that softens sharp polygonal kinks while staying true to actual street & tunnel paths."""
     if len(pts) < 3:
         return pts
-    cur = list(pts)
-    for _ in range(iterations):
-        nxt = [cur[0]]
-        for i in range(len(cur) - 1):
-            x1, y1 = cur[i]
-            x2, y2 = cur[i + 1]
-            # Keep endpoints tightly anchored
-            if i == 0:
-                nxt.append((0.25 * x1 + 0.75 * x2, 0.25 * y1 + 0.75 * y2))
-            elif i == len(cur) - 2:
-                nxt.append((0.75 * x1 + 0.25 * x2, 0.75 * y1 + 0.25 * y2))
-            else:
-                nxt.append((0.75 * x1 + 0.25 * x2, 0.75 * y1 + 0.25 * y2))
-                nxt.append((0.25 * x1 + 0.75 * x2, 0.25 * y1 + 0.75 * y2))
-        nxt.append(cur[-1])
-        cur = nxt
-    return cur
+    out = [pts[0]]
+    for i in range(1, len(pts) - 1):
+        x0, y0 = pts[i - 1]
+        x1, y1 = pts[i]
+        x2, y2 = pts[i + 1]
+        # Only round real bends (> 12 deg); keep straight avenues completely untouched!
+        b1 = bearing_deg(x0, y0, x1, y1)
+        b2 = bearing_deg(x1, y1, x2, y2)
+        turn = abs(((b2 - b1 + 180.0) % 360.0) - 180.0)
+        if turn < 12.0:
+            out.append((x1, y1))
+            continue
+        # Clamp corner cut distance to <= 28m so curves hug the true track geometry tightly
+        d_prev = haversine_m(y0, x0, y1, x1)
+        d_next = haversine_m(y1, x1, y2, x2)
+        f1 = min(0.22, 22.0 / max(d_prev, 1.0))
+        f2 = min(0.22, 22.0 / max(d_next, 1.0))
+        p_in = (x1 + (x0 - x1) * f1, y1 + (y0 - y1) * f1)
+        p_out = (x1 + (x2 - x1) * f2, y1 + (y2 - y1) * f2)
+        # Quadratic Bezier midpoint at t=0.5 for a crisp true arc tangent to both segments
+        p_mid = (0.25 * p_in[0] + 0.5 * x1 + 0.25 * p_out[0], 0.25 * p_in[1] + 0.5 * y1 + 0.25 * p_out[1])
+        out.append(p_in)
+        out.append(p_mid)
+        out.append(p_out)
+    out.append(pts[-1])
+    return out
 
 def resample_polyline(pts, step_m=80.0):
     if len(pts) < 2:
@@ -124,7 +133,10 @@ ROUTE_TRUNK = {
     'L': 'L',
     'GS': 'S', 'FS': 'S', 'H': 'S', 'S': 'S',
     'SI': 'SI',
-    'PATH': 'PATH',
+    'PATH_RED': 'PATH_RED',
+    'PATH_GRN': 'PATH_GRN',
+    'PATH_BLU': 'PATH_BLU',
+    'PATH_YEL': 'PATH_YEL',
 }
 
 TRUNK_COLOR = {
@@ -139,18 +151,23 @@ TRUNK_COLOR = {
     'L': '#7C858C',
     'S': '#7C858C',
     'SI': '#08179C',
-    'PATH': '#0077C8',
+    'PATH_RED': '#D93A30',
+    'PATH_GRN': '#65C100',
+    'PATH_BLU': '#4D92FB',
+    'PATH_YEL': '#FF9900',
 }
 
 TRUNK_ORDER = {
-    '123': 0, 'ACE': 1, 'BDFM': 2, 'PATH': 3, 'NQRW': 4, '456': 5,
-    '7': 6, 'G': 7, 'JZ': 8, 'L': 9, 'S': 10, 'SI': 11,
+    '123': 0, 'ACE': 1, 'BDFM': 2,
+    'PATH_BLU': 3, 'PATH_YEL': 4, 'PATH_RED': 5, 'PATH_GRN': 6,
+    'NQRW': 7, '456': 8, '7': 9, 'G': 10, 'JZ': 11, 'L': 12, 'S': 13, 'SI': 14,
 }
 
 ROUTE_ORDER = [
     '1', '2', '3', '4', '5', '6', '6X', '7', '7X',
     'A', 'C', 'E', 'B', 'D', 'F', 'FX', 'M', 'G',
-    'J', 'Z', 'L', 'N', 'Q', 'R', 'W', 'GS', 'FS', 'H', 'SI', 'PATH'
+    'J', 'Z', 'L', 'N', 'Q', 'R', 'W', 'GS', 'FS', 'H', 'SI',
+    'PATH_RED', 'PATH_GRN', 'PATH_BLU', 'PATH_YEL', 'PATH'
 ]
 ROUTE_RANK = {r: i for i, r in enumerate(ROUTE_ORDER)}
 
@@ -509,7 +526,7 @@ for (u, v) in sorted(pair_routes.keys()):
     if not best_poly:
         best_poly = [(u_rec['lon'], u_rec['lat']), (v_rec['lon'], v_rec['lat'])]
 
-    simp = rdp(best_poly, eps=0.00008)
+    simp = rdp(best_poly, eps=0.00003)
     edge_poly[(u, v)] = simp
     if len(simp) >= 3:
         curved_segments[f'{u}|{v}'] = [[round(x, 5), round(y, 5)] for x, y in simp]
@@ -595,33 +612,40 @@ for trunk, edges_dict in trunk_raw_edges.items():
 
     trunk_clean_edges[trunk] = kept
 
-# 8b. Ingest Port Authority Trans-Hudson (PATH) stations & official curved GTFS track shapes
+# 8b. Ingest Port Authority Trans-Hudson (PATH) stations & all 4 official PATH color lines
 PATH_GTFS_DIR = '/tmp/gtfs_path'
 if os.path.exists(f'{PATH_GTFS_DIR}/stops.txt') and os.path.exists(f'{PATH_GTFS_DIR}/shapes.txt'):
-    routes['PATH'] = {
-        'id': 'PATH',
-        'shortName': 'PATH',
-        'longName': 'Port Authority Trans-Hudson (NJ ↔ NY)',
-        'color': '#0077C8',
-        'textColor': '#FFFFFF',
-        'feed': 'path',
-    }
+    PATH_LINE_META = [
+        ('PATH_RED', 'PATH', 'Newark - World Trade Center', '#D93A30', '#FFFFFF'),
+        ('PATH_GRN', 'PATH', 'Hoboken - World Trade Center', '#65C100', '#FFFFFF'),
+        ('PATH_BLU', 'PATH', 'Hoboken - 33rd Street', '#4D92FB', '#FFFFFF'),
+        ('PATH_YEL', 'PATH', 'Journal Square - 33rd Street', '#FF9900', '#111318'),
+    ]
+    for rid, sname, lname, col, tcol in PATH_LINE_META:
+        routes[rid] = {
+            'id': rid,
+            'shortName': sname,
+            'longName': lname,
+            'color': col,
+            'textColor': tcol,
+            'feed': 'path',
+        }
 
-    # Map PATH GTFS parent stop_id -> (canonical code, display name, city/borough, nearby MTA complex id)
+    # Map PATH GTFS parent stop_id -> (canonical code, display name, city/borough, nearby MTA complex id, PATH lines)
     PATH_STOP_META = {
-        '26733': ('PATH_NWK', 'Newark Penn Station (PATH)', 'Newark, NJ', None),
-        '26729': ('PATH_HAR', 'Harrison (PATH)', 'Harrison, NJ', None),
-        '26731': ('PATH_JSQ', 'Journal Square (PATH)', 'Jersey City, NJ', None),
-        '26728': ('PATH_GRV', 'Grove St (PATH)', 'Jersey City, NJ', None),
-        '26727': ('PATH_EXP', 'Exchange Place (PATH)', 'Jersey City, NJ', None),
-        '26732': ('PATH_NEW', 'Newport (PATH)', 'Jersey City, NJ', None),
-        '26730': ('PATH_HOB', 'Hoboken (PATH)', 'Hoboken, NJ', None),
-        '26734': ('PATH_WTC', 'World Trade Center (PATH)', 'Manhattan', '228'),
-        '26726': ('PATH_CHR', 'Christopher St (PATH)', 'Manhattan', '133'),
-        '26725': ('PATH_09S', '9th St (PATH)', 'Manhattan', 'A32'),
-        '26722': ('PATH_14S', '14th St (PATH)', 'Manhattan', '132'),
-        '26723': ('PATH_23S', '23rd St (PATH)', 'Manhattan', 'D18'),
-        '26724': ('PATH_33S', '33rd St (PATH)', 'Manhattan', 'D17'),
+        '26733': ('PATH_NWK', 'Newark Penn Station (PATH)', 'Newark, NJ', None, ['PATH_RED']),
+        '26729': ('PATH_HAR', 'Harrison (PATH)', 'Harrison, NJ', None, ['PATH_RED']),
+        '26731': ('PATH_JSQ', 'Journal Square (PATH)', 'Jersey City, NJ', None, ['PATH_RED', 'PATH_YEL']),
+        '26728': ('PATH_GRV', 'Grove St (PATH)', 'Jersey City, NJ', None, ['PATH_RED', 'PATH_YEL']),
+        '26727': ('PATH_EXP', 'Exchange Place (PATH)', 'Jersey City, NJ', None, ['PATH_RED', 'PATH_GRN']),
+        '26732': ('PATH_NEW', 'Newport (PATH)', 'Jersey City, NJ', None, ['PATH_GRN', 'PATH_YEL']),
+        '26730': ('PATH_HOB', 'Hoboken (PATH)', 'Hoboken, NJ', None, ['PATH_GRN', 'PATH_BLU']),
+        '26734': ('PATH_WTC', 'World Trade Center (PATH)', 'Manhattan', '228', ['PATH_RED', 'PATH_GRN']),
+        '26726': ('PATH_CHR', 'Christopher St (PATH)', 'Manhattan', '133', ['PATH_BLU', 'PATH_YEL']),
+        '26725': ('PATH_09S', '9th St (PATH)', 'Manhattan', 'A32', ['PATH_BLU', 'PATH_YEL']),
+        '26722': ('PATH_14S', '14th St (PATH)', 'Manhattan', '132', ['PATH_BLU', 'PATH_YEL']),
+        '26723': ('PATH_23S', '23rd St (PATH)', 'Manhattan', 'D18', ['PATH_BLU', 'PATH_YEL']),
+        '26724': ('PATH_33S', '33rd St (PATH)', 'Manhattan', 'D17', ['PATH_BLU', 'PATH_YEL']),
     }
 
     path_coords = {}
@@ -629,7 +653,7 @@ if os.path.exists(f'{PATH_GTFS_DIR}/stops.txt') and os.path.exists(f'{PATH_GTFS_
         for r in csv.DictReader(f):
             gid = r['stop_id']
             if gid in PATH_STOP_META:
-                code, name, boro, mta_link = PATH_STOP_META[gid]
+                code, name, boro, mta_link, path_rts = PATH_STOP_META[gid]
                 lat, lon = round(float(r['stop_lat']), 6), round(float(r['stop_lon']), 6)
                 path_coords[code] = (lon, lat)
                 parents[code] = {'id': code, 'name': name, 'lat': lat, 'lon': lon, 'parent': '', 'locationType': '1'}
@@ -642,7 +666,7 @@ if os.path.exists(f'{PATH_GTFS_DIR}/stops.txt') and os.path.exists(f'{PATH_GTFS_
                     'lon': lon,
                     'borough': boro,
                     'stopIds': [code],
-                    'routes': ['PATH'],
+                    'routes': path_rts,
                     'northLabel': 'To New York',
                     'southLabel': 'To New Jersey',
                     'transfers': transfers,
@@ -654,7 +678,6 @@ if os.path.exists(f'{PATH_GTFS_DIR}/stops.txt') and os.path.exists(f'{PATH_GTFS_
                     if code not in station_by_id[mta_link]['transfers']:
                         station_by_id[mta_link]['transfers'].append(code)
 
-    # Load PATH GTFS shapes
     path_shapes_raw = collections.defaultdict(list)
     with open(f'{PATH_GTFS_DIR}/shapes.txt') as f:
         for r in csv.DictReader(f):
@@ -666,26 +689,26 @@ if os.path.exists(f'{PATH_GTFS_DIR}/stops.txt') and os.path.exists(f'{PATH_GTFS_
         for sid, pts in path_shapes_raw.items()
     }
 
-    # Exact 14 physical PATH track segments mapped to their official GTFS shape_id
-    PATH_PHYSICAL_EDGES = [
-        ('PATH_NWK', 'PATH_HAR', 'p_4496'),
-        ('PATH_HAR', 'PATH_JSQ', 'p_4496'),
-        ('PATH_JSQ', 'PATH_GRV', 'p_4496'),
-        ('PATH_GRV', 'PATH_EXP', 'p_4496'),
-        ('PATH_EXP', 'PATH_WTC', 'p_4496'),
-        ('PATH_GRV', 'PATH_NEW', 'p_4498'),
-        ('PATH_EXP', 'PATH_NEW', 'p_4507'),
-        ('PATH_NEW', 'PATH_HOB', 'p_4498'),
-        ('PATH_NEW', 'PATH_CHR', 'p_4499'),
-        ('PATH_HOB', 'PATH_CHR', 'p_4498'),
-        ('PATH_CHR', 'PATH_09S', 'p_4498'),
-        ('PATH_09S', 'PATH_14S', 'p_4498'),
-        ('PATH_14S', 'PATH_23S', 'p_4498'),
-        ('PATH_23S', 'PATH_33S', 'p_4498'),
-    ]
+    # Physical PATH segment geometries (shared across trunks + train interpolation)
+    PATH_SEGMENT_SHAPES = {
+        ('PATH_NWK', 'PATH_HAR'): 'p_4496',
+        ('PATH_HAR', 'PATH_JSQ'): 'p_4496',
+        ('PATH_JSQ', 'PATH_GRV'): 'p_4496',
+        ('PATH_GRV', 'PATH_EXP'): 'p_4496',
+        ('PATH_EXP', 'PATH_WTC'): 'p_4496',
+        ('PATH_GRV', 'PATH_NEW'): 'p_4498',
+        ('PATH_EXP', 'PATH_NEW'): 'p_4507',
+        ('PATH_NEW', 'PATH_HOB'): 'p_4498',
+        ('PATH_NEW', 'PATH_CHR'): 'p_4499',
+        ('PATH_HOB', 'PATH_CHR'): 'p_4498',
+        ('PATH_CHR', 'PATH_09S'): 'p_4498',
+        ('PATH_09S', 'PATH_14S'): 'p_4498',
+        ('PATH_14S', 'PATH_23S'): 'p_4498',
+        ('PATH_23S', 'PATH_33S'): 'p_4498',
+    }
 
-    path_clean_edges = {}
-    for u, v, shid in PATH_PHYSICAL_EDGES:
+    path_seg_polys = {}
+    for (u, v), shid in PATH_SEGMENT_SHAPES.items():
         if u not in path_coords or v not in path_coords:
             continue
         sp = (u, v) if u < v else (v, u)
@@ -695,16 +718,31 @@ if os.path.exists(f'{PATH_GTFS_DIR}/stops.txt') and os.path.exists(f'{PATH_GTFS_
         sliced = slice_polyline(poly, u_lon, u_lat, v_lon, v_lat) if poly else None
         if not sliced:
             sliced = [(u_lon, u_lat), (v_lon, v_lat)]
-        simp = rdp(sliced, eps=0.00008)
-        trunk_edge_poly['PATH'][sp] = simp
-        path_clean_edges[sp] = {'PATH'}
+        simp = rdp(sliced, eps=0.00003)
+        path_seg_polys[sp] = simp
         if len(simp) >= 3:
             curved_segments[f'{sp[0]}|{sp[1]}'] = [[round(x, 5), round(y, 5)] for x, y in simp]
 
-    trunk_clean_edges['PATH'] = path_clean_edges
+    # Define the 4 official color-coded PATH lines
+    PATH_TRUNK_STOPS = {
+        'PATH_RED': ['PATH_NWK', 'PATH_HAR', 'PATH_JSQ', 'PATH_GRV', 'PATH_EXP', 'PATH_WTC'],
+        'PATH_GRN': ['PATH_HOB', 'PATH_NEW', 'PATH_EXP', 'PATH_WTC'],
+        'PATH_BLU': ['PATH_HOB', 'PATH_CHR', 'PATH_09S', 'PATH_14S', 'PATH_23S', 'PATH_33S'],
+        'PATH_YEL': ['PATH_JSQ', 'PATH_GRV', 'PATH_NEW', 'PATH_CHR', 'PATH_09S', 'PATH_14S', 'PATH_23S', 'PATH_33S'],
+    }
+
+    for ptrunk, st_seq in PATH_TRUNK_STOPS.items():
+        edges = {}
+        for i in range(len(st_seq) - 1):
+            u, v = st_seq[i], st_seq[i + 1]
+            sp = (u, v) if u < v else (v, u)
+            if sp in path_seg_polys:
+                trunk_edge_poly[ptrunk][sp] = path_seg_polys[sp]
+                edges[sp] = {ptrunk}
+        trunk_clean_edges[ptrunk] = edges
 
 # 9. Chain contiguous degree-2 edges of each trunk into LONG continuous branches,
-#    then apply Chaikin smoothing so every curve is silky smooth!
+#    keeping high-resolution GTFS vertices with very gentle bounded arc rounding!
 def build_trunk_chains(trunk, edges_dict):
     adj = collections.defaultdict(list)
     for (u, v) in edges_dict.keys():
@@ -751,14 +789,14 @@ def build_trunk_chains(trunk, edges_dict):
                 if not stitched:
                     stitched.extend(seg)
                 else:
-                    # Smoothly bridge tiny platform offsets inside a complex if endpoints differ slightly
                     if haversine_m(stitched[-1][1], stitched[-1][0], seg[0][1], seg[0][0]) < 25:
                         stitched.extend(seg[1:])
                     else:
                         stitched.extend(seg)
 
-            clean_pts = rdp(stitched, eps=0.00013)
-            smooth_pts = chaikin_smooth(clean_pts, iterations=3)
+            # High-resolution (~3.5m) simplification + gentle bounded corner rounding
+            clean_pts = rdp(stitched, eps=0.000035)
+            smooth_pts = gentle_round_corners(clean_pts)
             chains.append((smooth_pts, sorted(cur_rts, key=lambda x: (ROUTE_RANK.get(x, 99), x))))
 
     return chains
@@ -893,12 +931,13 @@ for trunk, rts, res in resampled_chains:
             if canonical_dir_sign(run_pts) < 0:
                 run_pts = list(reversed(run_pts))
 
-        # Final smooth simplification so every track ribbon is buttery smooth and lightweight
-        simp_run = rdp(run_pts, eps=0.000045)
+        # High-resolution final simplification (~2.5m accuracy)
+        simp_run = rdp(run_pts, eps=0.000022)
         features.append({
             'type': 'Feature',
             'properties': {
                 'trunk': trunk,
+                'system': 'PATH' if trunk.startswith('PATH') else 'MTA',
                 'routes': rts,
                 'routeId': rts[0],
                 'color': color,

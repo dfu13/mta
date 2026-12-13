@@ -40,6 +40,7 @@ export interface LineFeature {
     routeId: string;
     routes?: string[];
     trunk: string;
+    system?: 'MTA' | 'PATH';
     color: string;
     offsetSlot: number;
     shapeId?: string;
