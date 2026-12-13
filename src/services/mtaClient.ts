@@ -2,6 +2,8 @@ import type {
   ArrivalItem,
   LiveFeedResponse,
   LiveTrain,
+  LiveTripSchedule,
+  LiveTripStop,
   ServiceAlert,
   Station,
   StationDeparturesResponse,
@@ -32,6 +34,7 @@ const ALERTS_TTL_MS = 60_000;
 
 export interface LiveClientSnapshot extends LiveFeedResponse {
   arrivalsByStation: Map<string, ArrivalItem[]>;
+  trips: LiveTripSchedule[];
 }
 
 let cachedAlerts: { updatedAt: number; alerts: ServiceAlert[] } = {
@@ -182,6 +185,7 @@ export async function fetchLiveMtaSnapshot(
 
   let feedsHealthy = 0;
   const trains: LiveTrain[] = [];
+  const trips: LiveTripSchedule[] = [];
   const arrivalsByStation = new Map<string, ArrivalItem[]>();
   const seenTrips = new Set<string>();
 
@@ -271,8 +275,19 @@ export async function fetchLiveMtaSnapshot(
         const currentStopName =
           currentIdx >= 0 ? staticData.stops[stopTimes[currentIdx].parentId]?.name : undefined;
 
+        const tripStops: LiveTripStop[] = [];
         for (let k = 0; k < stopTimes.length; k++) {
           const st = stopTimes[k];
+          if (st.depTime >= nowSec - 30 && st.arrTime <= nowSec + 7200) {
+            const prev = tripStops[tripStops.length - 1];
+            if (!prev || prev.stationId !== st.stationId) {
+              tripStops.push({
+                stationId: st.stationId,
+                arrTime: st.arrTime,
+                depTime: st.depTime,
+              });
+            }
+          }
           if (st.arrTime < nowSec - 25 || st.arrTime > nowSec + 5400) continue;
 
           const arrStatus: ArrivalItem['status'] = k === currentIdx ? status : 'SCHEDULED';
@@ -291,6 +306,16 @@ export async function fetchLiveMtaSnapshot(
             stopId: st.rawStopId,
             status: arrStatus,
             currentStopName,
+          });
+        }
+
+        if (tripStops.length >= 2) {
+          trips.push({
+            tripId,
+            routeId,
+            direction,
+            destination,
+            stops: tripStops,
           });
         }
 
@@ -403,13 +428,14 @@ export async function fetchLiveMtaSnapshot(
     }
   }
 
-  // Merge live PATH arrivals and estimated trains
+  // Merge live PATH arrivals, estimated trains, and trip schedules
   if (pathLive.healthy) {
     for (const [stId, list] of pathLive.arrivalsByStation.entries()) {
       const existing = arrivalsByStation.get(stId) ?? [];
       arrivalsByStation.set(stId, [...existing, ...list]);
     }
     trains.push(...pathLive.trains);
+    trips.push(...pathLive.trips);
   }
 
   const nextByStation: Record<string, ArrivalItem[]> = {};
@@ -437,6 +463,7 @@ export async function fetchLiveMtaSnapshot(
     nextByStation,
     alerts,
     arrivalsByStation,
+    trips,
   };
 }
 

@@ -9,11 +9,14 @@ import {
   ChevronUp,
   Map as MapIcon,
   MapPin,
+  Navigation,
   RefreshCw,
   Star,
 } from 'lucide-react';
-import type { ArrivalItem, Station } from '../types';
+import type { ArrivalItem, SavedDestination, Station } from '../types';
 import { buildStationDepartures, type LiveClientSnapshot } from '../services/mtaClient';
+import { formatScheduleSummary } from '../utils/destinations';
+import { DestinationIconGlyph } from './DestinationIconGlyph';
 import { RouteBullet } from './RouteBullet';
 import {
   formatClockTime,
@@ -29,6 +32,7 @@ interface StopViewProps {
   liveData: LiveClientSnapshot | null;
   isRefreshing: boolean;
   isFavorite: boolean;
+  stationDestinations: SavedDestination[];
   userLocation: UserLocation | null;
   nowMs: number;
   backLabel: string;
@@ -37,6 +41,8 @@ interface StopViewProps {
   onViewOnMap?: () => void;
   onRefresh: () => void;
   onToggleFavorite: (stationId: string) => void;
+  onAddDestination: (stationId: string) => void;
+  onEditDestination: (destination: SavedDestination) => void;
   onSelectStation: (stationId: string) => void;
 }
 
@@ -54,6 +60,7 @@ export function StopView({
   liveData,
   isRefreshing,
   isFavorite,
+  stationDestinations,
   userLocation,
   nowMs,
   backLabel,
@@ -62,6 +69,8 @@ export function StopView({
   onViewOnMap,
   onRefresh,
   onToggleFavorite,
+  onAddDestination,
+  onEditDestination,
   onSelectStation,
 }: StopViewProps) {
   const [routeFilter, setRouteFilter] = useState<string | null>(null);
@@ -165,6 +174,29 @@ export function StopView({
           </button>
 
           <button
+            id="btn-set-destination"
+            type="button"
+            className={`icon-btn ${stationDestinations.length > 0 ? 'is-dest' : ''}`}
+            onClick={() =>
+              stationDestinations.length > 0
+                ? onEditDestination(stationDestinations[0])
+                : onAddDestination(station.id)
+            }
+            title={
+              stationDestinations.length > 0
+                ? `Edit ${stationDestinations[0].label} destination`
+                : 'Save as destination'
+            }
+            aria-label={
+              stationDestinations.length > 0
+                ? `Edit ${stationDestinations[0].label} destination`
+                : 'Save as destination'
+            }
+          >
+            <Navigation size={15} />
+          </button>
+
+          <button
             id="btn-toggle-favorite"
             type="button"
             className={`favorite-pill-btn ${isFavorite ? 'is-fav' : ''}`}
@@ -197,6 +229,26 @@ export function StopView({
             </>
           )}
         </div>
+
+        {stationDestinations.length > 0 && (
+          <div className="stop-dest-chips">
+            {stationDestinations.map((dest) => (
+              <button
+                key={dest.id}
+                type="button"
+                className="stop-dest-chip"
+                onClick={() => onEditDestination(dest)}
+                title="Edit destination schedule"
+              >
+                <DestinationIconGlyph icon={dest.icon} size={12} />
+                <span className="stop-dest-chip-label">{dest.label}</span>
+                <span className="stop-dest-chip-sched">
+                  &middot; {formatScheduleSummary(dest.schedule)}
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
 
         <div className="stop-view-route-filter" role="group" aria-label="Filter arrivals by line">
           {station.routes.map((rid) => {

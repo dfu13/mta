@@ -144,3 +144,39 @@ export interface StationDeparturesResponse {
   alerts: ServiceAlert[];
   approachingTrains: LiveTrain[];
 }
+
+export type DestinationIcon = 'home' | 'work' | 'gym' | 'school' | 'pin';
+
+export interface DestinationSchedule {
+  /** JS weekday indices: 0 = Sun, 1 = Mon, ..., 6 = Sat */
+  days: number[];
+  /** Active 00:00–24:00 on every selected day */
+  allDay: boolean;
+  /** 24-hour 'HH:MM' in America/New_York */
+  startTime: string;
+  /** 24-hour 'HH:MM' in America/New_York (if < startTime and !allDay, spans midnight) */
+  endTime: string;
+}
+
+export interface SavedDestination {
+  id: string;
+  label: string;
+  icon: DestinationIcon;
+  stationId: string;
+  schedule: DestinationSchedule;
+}
+
+export interface LiveTripStop {
+  stationId: string;
+  arrTime: number;
+  depTime: number;
+}
+
+export interface LiveTripSchedule {
+  tripId: string;
+  routeId: string;
+  direction: 'N' | 'S';
+  destination: string;
+  stops: LiveTripStop[];
+}
+

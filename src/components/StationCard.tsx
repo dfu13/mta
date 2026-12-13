@@ -8,6 +8,7 @@ interface StationCardProps {
   nextArrivals: ArrivalItem[];
   distanceMiles: number | null;
   isFavorite: boolean;
+  destinationLabels?: string[];
   nowMs: number;
   onSelect: (stationId: string) => void;
   onToggleFavorite: (stationId: string) => void;
@@ -18,6 +19,7 @@ export function StationCard({
   nextArrivals,
   distanceMiles,
   isFavorite,
+  destinationLabels,
   nowMs,
   onSelect,
   onToggleFavorite,
@@ -40,7 +42,14 @@ export function StationCard({
     >
       <div className="station-card-top">
         <div className="station-card-info">
-          <div className="station-card-name">{station.name}</div>
+          <div className="station-card-name-row">
+            <span className="station-card-name">{station.name}</span>
+            {destinationLabels && destinationLabels.map((lbl) => (
+              <span key={lbl} className="dest-inline-tag">
+                {lbl}
+              </span>
+            ))}
+          </div>
           <div className="station-card-meta">
             <span>{station.borough}</span>
             {distanceMiles !== null && distanceMiles <= 40 && (

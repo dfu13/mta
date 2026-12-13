@@ -1,0 +1,775 @@
+import type {
+  DestinationIcon,
+  DestinationSchedule,
+  LiveTripSchedule,
+  SavedDestination,
+  Station,
+} from '../types';
+
+export const DESTINATIONS_STORAGE_KEY = 'mta_davidrayfu_destinations_v1';
+
+/** Monday-first display order using JS weekday indices (0 = Sun .. 6 = Sat). */
+export const WEEKDAY_ORDER = [1, 2, 3, 4, 5, 6, 0] as const;
+export const WEEKDAY_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
+export const WEEKDAY_LETTER = ['S', 'M', 'T', 'W', 'T', 'F', 'S'] as const;
+export const WEEKDAY_FULL = [
+  'Sunday',
+  'Monday',
+  'Tuesday',
+  'Wednesday',
+  'Thursday',
+  'Friday',
+  'Saturday',
+] as const;
+
+const VALID_ICONS: ReadonlySet<DestinationIcon> = new Set([
+  'home',
+  'work',
+  'gym',
+  'school',
+  'pin',
+]);
+
+export const SCHEDULE_PRESETS: Array<{
+  id: string;
+  label: string;
+  schedule: DestinationSchedule;
+}> = [
+  {
+    id: 'always',
+    label: '24/7',
+    schedule: { days: [1, 2, 3, 4, 5, 6, 0], allDay: true, startTime: '00:00', endTime: '23:59' },
+  },
+  {
+    id: 'weekdays-9-5',
+    label: 'Weekdays 9–5',
+    schedule: { days: [1, 2, 3, 4, 5], allDay: false, startTime: '09:00', endTime: '17:00' },
+  },
+  {
+    id: 'weekdays-am',
+    label: 'Weekdays 7–10 AM',
+    schedule: { days: [1, 2, 3, 4, 5], allDay: false, startTime: '07:00', endTime: '10:00' },
+  },
+  {
+    id: 'weekends',
+    label: 'Weekends',
+    schedule: { days: [6, 0], allDay: true, startTime: '00:00', endTime: '23:59' },
+  },
+];
+
+export const LABEL_PRESETS: Array<{
+  label: string;
+  icon: DestinationIcon;
+  defaultSchedule?: DestinationSchedule;
+}> = [
+  { label: 'Home', icon: 'home', defaultSchedule: SCHEDULE_PRESETS[0].schedule },
+  { label: 'Work', icon: 'work', defaultSchedule: SCHEDULE_PRESETS[1].schedule },
+  { label: 'Gym', icon: 'gym' },
+  { label: 'School', icon: 'school' },
+];
+
+const TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
+
+export function loadDestinations(): SavedDestination[] {
+  try {
+    const raw = window.localStorage.getItem(DESTINATIONS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const result: SavedDestination[] = [];
+    for (const item of parsed) {
+      if (!item || typeof item !== 'object') continue;
+      const id = typeof item.id === 'string' && item.id ? item.id : null;
+      const label = typeof item.label === 'string' ? item.label.trim() : '';
+      const stationId = typeof item.stationId === 'string' && item.stationId ? item.stationId : null;
+      const icon: DestinationIcon = VALID_ICONS.has(item.icon) ? item.icon : 'pin';
+      const sched = item.schedule;
+      if (!id || !label || !stationId || !sched || typeof sched !== 'object') continue;
+      const days: number[] = Array.isArray(sched.days)
+        ? Array.from(
+            new Set<number>(
+              sched.days.filter(
+                (d: unknown): d is number =>
+                  typeof d === 'number' && Number.isInteger(d) && d >= 0 && d <= 6
+              )
+            )
+          )
+        : [];
+      const allDay = Boolean(sched.allDay);
+      const startTime =
+        typeof sched.startTime === 'string' && TIME_RE.test(sched.startTime)
+          ? sched.startTime
+          : '09:00';
+      const endTime =
+        typeof sched.endTime === 'string' && TIME_RE.test(sched.endTime)
+          ? sched.endTime
+          : '17:00';
+      result.push({
+        id,
+        label: label.slice(0, 32),
+        icon,
+        stationId,
+        schedule: { days, allDay, startTime, endTime },
+      });
+    }
+    return result;
+  } catch {
+    return [];
+  }
+}
+
+export function saveDestinations(list: SavedDestination[]): void {
+  try {
+    window.localStorage.setItem(DESTINATIONS_STORAGE_KEY, JSON.stringify(list));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function createDestinationId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `dest-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+const nycPartsFormatter = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/New_York',
+  weekday: 'short',
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23',
+});
+
+const WEEKDAY_MAP: Record<string, number> = {
+  Sun: 0,
+  Mon: 1,
+  Tue: 2,
+  Wed: 3,
+  Thu: 4,
+  Fri: 5,
+  Sat: 6,
+};
+
+export function getNycDayAndMinutes(nowMs: number): { day: number; minutes: number } {
+  const parts = nycPartsFormatter.formatToParts(new Date(nowMs));
+  let day = 0;
+  let hour = 0;
+  let minute = 0;
+  for (const p of parts) {
+    if (p.type === 'weekday') day = WEEKDAY_MAP[p.value] ?? 0;
+    else if (p.type === 'hour') hour = Number(p.value) % 24;
+    else if (p.type === 'minute') minute = Number(p.value);
+  }
+  return { day, minutes: hour * 60 + minute };
+}
+
+export function parseTimeMinutes(hhmm: string): number {
+  const m = TIME_RE.exec(hhmm);
+  if (!m) return 0;
+  return Number(m[1]) * 60 + Number(m[2]);
+}
+
+export function isOvernightSchedule(schedule: DestinationSchedule): boolean {
+  if (schedule.allDay) return false;
+  return parseTimeMinutes(schedule.endTime) < parseTimeMinutes(schedule.startTime);
+}
+
+export function isDestinationActive(schedule: DestinationSchedule, nowMs: number): boolean {
+  if (schedule.days.length === 0) return false;
+  const { day, minutes } = getNycDayAndMinutes(nowMs);
+  if (schedule.allDay) return schedule.days.includes(day);
+
+  const start = parseTimeMinutes(schedule.startTime);
+  const end = parseTimeMinutes(schedule.endTime);
+  if (start === end) return schedule.days.includes(day);
+
+  if (start < end) {
+    return schedule.days.includes(day) && minutes >= start && minutes < end;
+  }
+
+  // Overnight window (e.g. 22:00–02:00): active late on enabled day, or early next day
+  const prevDay = (day + 6) % 7;
+  return (
+    (schedule.days.includes(day) && minutes >= start) ||
+    (schedule.days.includes(prevDay) && minutes < end)
+  );
+}
+
+export function formatTime12h(hhmm: string): string {
+  const total = parseTimeMinutes(hhmm);
+  const h24 = Math.floor(total / 60) % 24;
+  const min = total % 60;
+  const period = h24 >= 12 ? 'PM' : 'AM';
+  const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+  return min === 0 ? `${h12} ${period}` : `${h12}:${String(min).padStart(2, '0')} ${period}`;
+}
+
+export function formatScheduleSummary(schedule: DestinationSchedule): string {
+  const daySet = new Set(schedule.days);
+  if (daySet.size === 0) return 'Paused (no days)';
+
+  const isAllDays = daySet.size === 7;
+  const isWeekdays =
+    daySet.size === 5 && [1, 2, 3, 4, 5].every((d) => daySet.has(d));
+  const isWeekends = daySet.size === 2 && daySet.has(6) && daySet.has(0);
+
+  let dayLabel: string;
+  if (isAllDays) dayLabel = 'Every day';
+  else if (isWeekdays) dayLabel = 'Weekdays';
+  else if (isWeekends) dayLabel = 'Weekends';
+  else dayLabel = WEEKDAY_ORDER.filter((d) => daySet.has(d)).map((d) => WEEKDAY_SHORT[d]).join(', ');
+
+  if (schedule.allDay || parseTimeMinutes(schedule.startTime) === parseTimeMinutes(schedule.endTime)) {
+    return isAllDays ? 'Every day · 24/7' : `${dayLabel} · All day`;
+  }
+
+  return `${dayLabel} · ${formatTime12h(schedule.startTime)}–${formatTime12h(schedule.endTime)}`;
+}
+
+export function formatNextActiveLabel(schedule: DestinationSchedule, nowMs: number): string {
+  if (schedule.days.length === 0) return 'Paused';
+  const { day, minutes } = getNycDayAndMinutes(nowMs);
+  const start = parseTimeMinutes(schedule.startTime);
+  const isAllDay = schedule.allDay || start === parseTimeMinutes(schedule.endTime);
+
+  if (!isAllDay && schedule.days.includes(day) && minutes < start) {
+    return `Active at ${formatTime12h(schedule.startTime)}`;
+  }
+
+  for (let offset = 1; offset <= 7; offset++) {
+    const candidate = (day + offset) % 7;
+    if (schedule.days.includes(candidate)) {
+      const dayText = offset === 1 ? 'Tomorrow' : WEEKDAY_SHORT[candidate];
+      return isAllDay ? `Active ${dayText}` : `Active ${dayText} ${formatTime12h(schedule.startTime)}`;
+    }
+  }
+  return 'Paused';
+}
+
+/* ========================================================
+   LIVE REAL-TIME TRANSIT ROUTING (0, 1, or 2 transfers)
+   ======================================================== */
+
+const MIN_IN_STATION_TRANSFER_SEC = 120; // 2 min within a station complex
+const MIN_OUT_OF_SYSTEM_TRANSFER_SEC = 300; // 5 min for out-of-system transfer (e.g. PATH <-> MTA)
+const MAX_TRANSFER_WAIT_SEC = 1800; // 30 min max wait (covers late-night headways)
+const MAX_ORIGIN_CANDIDATES = 48;
+const DIRECT_PREFER_HORIZON_SEC = 1500; // 25 min: if a direct train leaves soon, prefer it
+const DIRECT_ALT_MAX_MILES = 0.6;
+const FALLBACK_ORIGIN_MAX_MILES = 1.5;
+
+interface TripStopRef {
+  tripIdx: number;
+  stopIdx: number;
+  arrTime: number;
+  depTime: number;
+}
+
+export interface LiveTripIndex {
+  trips: LiveTripSchedule[];
+  byStation: Map<string, TripStopRef[]>;
+}
+
+export function buildTripIndex(trips: LiveTripSchedule[]): LiveTripIndex {
+  const byStation = new Map<string, TripStopRef[]>();
+  for (let tIdx = 0; tIdx < trips.length; tIdx++) {
+    const stops = trips[tIdx].stops;
+    for (let sIdx = 0; sIdx < stops.length; sIdx++) {
+      const st = stops[sIdx];
+      let list = byStation.get(st.stationId);
+      if (!list) {
+        list = [];
+        byStation.set(st.stationId, list);
+      }
+      list.push({
+        tripIdx: tIdx,
+        stopIdx: sIdx,
+        arrTime: st.arrTime,
+        depTime: st.depTime,
+      });
+    }
+  }
+  for (const list of byStation.values()) {
+    list.sort((a, b) => a.depTime - b.depTime);
+  }
+  return { trips, byStation };
+}
+
+export interface RouteLeg {
+  tripId: string;
+  routeId: string;
+  headsign: string;
+  fromStationId: string;
+  fromStationName: string;
+  toStationId: string;
+  toStationName: string;
+  departTime: number;
+  arriveTime: number;
+  stopCount: number;
+}
+
+export interface DestinationItinerary {
+  legs: RouteLeg[];
+  transferStationIds: string[];
+  outOfSystemTransfer: boolean;
+  departTime: number;
+  arriveTime: number;
+  totalMinutes: number;
+}
+
+export interface DirectAlternative {
+  station: Station;
+  distanceMiles: number;
+  routeIds: string[];
+  nextDepartTime: number;
+  nextArriveTime: number;
+}
+
+export type DestinationRouteResult =
+  | { kind: 'missing_station' }
+  | { kind: 'at_destination'; closestStation: Station }
+  | {
+      kind: 'walk_transfer';
+      originStation: Station;
+      originDistanceMiles: number;
+      destStation: Station;
+    }
+  | {
+      kind: 'no_trains';
+      originStation: Station;
+      originDistanceMiles: number;
+      destStation: Station;
+    }
+  | {
+      kind: 'routes';
+      originStation: Station;
+      originDistanceMiles: number;
+      isClosestStation: boolean;
+      destStation: Station;
+      itineraries: DestinationItinerary[];
+      directAlternative?: DirectAlternative;
+    };
+
+function makeLeg(
+  trip: LiveTripSchedule,
+  fromIdx: number,
+  toIdx: number,
+  stationById: Map<string, Station>
+): RouteLeg {
+  const from = trip.stops[fromIdx];
+  const to = trip.stops[toIdx];
+  return {
+    tripId: trip.tripId,
+    routeId: trip.routeId,
+    headsign: trip.destination,
+    fromStationId: from.stationId,
+    fromStationName: stationById.get(from.stationId)?.name ?? from.stationId,
+    toStationId: to.stationId,
+    toStationName: stationById.get(to.stationId)?.name ?? to.stationId,
+    departTime: from.depTime,
+    arriveTime: to.arrTime,
+    stopCount: toIdx - fromIdx,
+  };
+}
+
+function makeItinerary(
+  legs: RouteLeg[],
+  transferStationIds: string[],
+  outOfSystemTransfer: boolean
+): DestinationItinerary {
+  const departTime = legs[0].departTime;
+  const arriveTime = legs[legs.length - 1].arriveTime;
+  return {
+    legs,
+    transferStationIds,
+    outOfSystemTransfer,
+    departTime,
+    arriveTime,
+    totalMinutes: Math.max(1, Math.round((arriveTime - departTime) / 60)),
+  };
+}
+
+function findDirectItineraries(
+  originId: string,
+  destId: string,
+  index: LiveTripIndex,
+  stationById: Map<string, Station>,
+  nowSec: number
+): DestinationItinerary[] {
+  const refs = index.byStation.get(originId);
+  if (!refs) return [];
+  const results: DestinationItinerary[] = [];
+  const seenTrips = new Set<string>();
+
+  for (const ref of refs) {
+    if (ref.depTime < nowSec - 15) continue;
+    const trip = index.trips[ref.tripIdx];
+    if (seenTrips.has(trip.tripId)) continue;
+    for (let k = ref.stopIdx + 1; k < trip.stops.length; k++) {
+      if (trip.stops[k].stationId === destId) {
+        if (trip.stops[k].arrTime >= ref.depTime) {
+          seenTrips.add(trip.tripId);
+          results.push(makeItinerary([makeLeg(trip, ref.stopIdx, k, stationById)], [], false));
+        }
+        break;
+      }
+    }
+  }
+  results.sort((a, b) => a.departTime - b.departTime);
+  return results;
+}
+
+interface DestReachEntry {
+  tripIdx: number;
+  stopIdx: number;
+  destStopIdx: number;
+  depTime: number;
+  destArrTime: number;
+}
+
+function buildDestReachMap(
+  destId: string,
+  index: LiveTripIndex,
+  nowSec: number
+): Map<string, DestReachEntry[]> {
+  const map = new Map<string, DestReachEntry[]>();
+  const destRefs = index.byStation.get(destId);
+  if (!destRefs) return map;
+
+  for (const dRef of destRefs) {
+    if (dRef.arrTime < nowSec) continue;
+    const trip = index.trips[dRef.tripIdx];
+    for (let s = 0; s < dRef.stopIdx; s++) {
+      const st = trip.stops[s];
+      if (st.depTime < nowSec - 15) continue;
+      let list = map.get(st.stationId);
+      if (!list) {
+        list = [];
+        map.set(st.stationId, list);
+      }
+      list.push({
+        tripIdx: dRef.tripIdx,
+        stopIdx: s,
+        destStopIdx: dRef.stopIdx,
+        depTime: st.depTime,
+        destArrTime: dRef.arrTime,
+      });
+    }
+  }
+
+  for (const list of map.values()) {
+    list.sort((a, b) => a.depTime - b.depTime);
+  }
+  return map;
+}
+
+function findBestConnectingLeg(
+  entries: DestReachEntry[],
+  minBoard: number,
+  excludeTripIdx: number,
+  excludeTripIdx2 = -1
+): DestReachEntry | null {
+  let best: DestReachEntry | null = null;
+  const maxBoard = minBoard + MAX_TRANSFER_WAIT_SEC;
+  for (const e of entries) {
+    if (e.depTime < minBoard) continue;
+    if (e.depTime > maxBoard) break;
+    if (e.tripIdx === excludeTripIdx || e.tripIdx === excludeTripIdx2) continue;
+    if (!best || e.destArrTime < best.destArrTime) {
+      best = e;
+    }
+    // Once we have a candidate and departures are already past its arrival, stop scanning
+    if (best && e.depTime >= best.destArrTime) break;
+  }
+  return best;
+}
+
+/**
+ * Remove itineraries that are strictly worse than a later-departing option
+ * (departing earlier yet arriving later or equal), while keeping direct rides
+ * unless a transfer beats them by at least 10 minutes.
+ */
+function pruneItineraries(items: DestinationItinerary[]): DestinationItinerary[] {
+  const sorted = [...items].sort((a, b) => {
+    if (a.departTime !== b.departTime) return a.departTime - b.departTime;
+    if (a.arriveTime !== b.arriveTime) return a.arriveTime - b.arriveTime;
+    return a.legs.length - b.legs.length;
+  });
+
+  // Walk from latest departure to earliest, tracking best arrival seen so far
+  const kept: DestinationItinerary[] = [];
+  let minLaterArr = Number.POSITIVE_INFINITY;
+  let minLaterLegs = Number.POSITIVE_INFINITY;
+
+  for (let i = sorted.length - 1; i >= 0; i--) {
+    const cur = sorted[i];
+    const isDirect = cur.legs.length === 1;
+    const dominated = isDirect
+      ? cur.arriveTime > minLaterArr + 600 // keep direct unless transfer arrives 10+ min sooner
+      : cur.arriveTime > minLaterArr ||
+        (cur.arriveTime === minLaterArr && cur.legs.length >= minLaterLegs);
+
+    if (!dominated) {
+      kept.push(cur);
+      if (cur.arriveTime < minLaterArr) {
+        minLaterArr = cur.arriveTime;
+        minLaterLegs = cur.legs.length;
+      } else if (cur.arriveTime === minLaterArr && cur.legs.length < minLaterLegs) {
+        minLaterLegs = cur.legs.length;
+      }
+    }
+  }
+
+  return kept.reverse();
+}
+
+export function findItineraries(
+  originId: string,
+  destId: string,
+  index: LiveTripIndex,
+  stationById: Map<string, Station>,
+  nowSec: number,
+  maxResults = 4
+): DestinationItinerary[] {
+  if (originId === destId) return [];
+
+  // 1. Direct (0-transfer) live trips
+  const direct = findDirectItineraries(originId, destId, index, stationById, nowSec);
+  if (direct.length > 0 && direct[0].departTime <= nowSec + DIRECT_PREFER_HORIZON_SEC) {
+    return direct.slice(0, maxResults);
+  }
+
+  // 2. 1-transfer live trips (using backward reach map from destination)
+  const destReach = buildDestReachMap(destId, index, nowSec);
+  const originRefs = (index.byStation.get(originId) ?? [])
+    .filter((r) => r.depTime >= nowSec - 15)
+    .slice(0, MAX_ORIGIN_CANDIDATES);
+
+  const oneTransfer: DestinationItinerary[] = [];
+  const seenLeg1 = new Set<string>();
+
+  for (const ref1 of originRefs) {
+    const trip1 = index.trips[ref1.tripIdx];
+    if (seenLeg1.has(trip1.tripId)) continue;
+    seenLeg1.add(trip1.tripId);
+
+    let bestForTrip: { itin: DestinationItinerary; score: number } | null = null;
+
+    for (let k = ref1.stopIdx + 1; k < trip1.stops.length; k++) {
+      const mid = trip1.stops[k];
+      if (mid.stationId === destId) break; // already covered by direct search
+
+      const midStation = stationById.get(mid.stationId);
+      const xferIds = midStation?.transfers.length
+        ? [mid.stationId, ...midStation.transfers]
+        : [mid.stationId];
+
+      for (const xferId of xferIds) {
+        const reachList = destReach.get(xferId);
+        if (!reachList) continue;
+        const isOut = xferId !== mid.stationId;
+        const minBoard =
+          mid.arrTime + (isOut ? MIN_OUT_OF_SYSTEM_TRANSFER_SEC : MIN_IN_STATION_TRANSFER_SEC);
+        const leg2Ref = findBestConnectingLeg(reachList, minBoard, ref1.tripIdx);
+        if (!leg2Ref) continue;
+
+        const score = leg2Ref.destArrTime + (isOut ? 120 : 0);
+        if (!bestForTrip || score < bestForTrip.score) {
+          const trip2 = index.trips[leg2Ref.tripIdx];
+          const leg1 = makeLeg(trip1, ref1.stopIdx, k, stationById);
+          const leg2 = makeLeg(trip2, leg2Ref.stopIdx, leg2Ref.destStopIdx, stationById);
+          bestForTrip = {
+            itin: makeItinerary([leg1, leg2], [mid.stationId], isOut),
+            score,
+          };
+        }
+      }
+    }
+
+    if (bestForTrip) {
+      oneTransfer.push(bestForTrip.itin);
+    }
+  }
+
+  if (direct.length > 0 || oneTransfer.length > 0) {
+    return pruneItineraries([...direct, ...oneTransfer]).slice(0, maxResults);
+  }
+
+  // 3. 2-transfer fallback (only when 0- and 1-transfer have no live options)
+  const twoTransfer: DestinationItinerary[] = [];
+  const seenLeg1Two = new Set<string>();
+
+  for (const ref1 of originRefs.slice(0, 20)) {
+    const trip1 = index.trips[ref1.tripIdx];
+    if (seenLeg1Two.has(trip1.tripId)) continue;
+    seenLeg1Two.add(trip1.tripId);
+
+    let bestForTrip: { itin: DestinationItinerary; score: number } | null = null;
+
+    for (let k1 = ref1.stopIdx + 1; k1 < trip1.stops.length; k1++) {
+      const mid1 = trip1.stops[k1];
+      const mid1Station = stationById.get(mid1.stationId);
+      const xfer1Ids = mid1Station?.transfers.length
+        ? [mid1.stationId, ...mid1Station.transfers]
+        : [mid1.stationId];
+
+      for (const x1 of xfer1Ids) {
+        const isOut1 = x1 !== mid1.stationId;
+        const minBoard2 =
+          mid1.arrTime + (isOut1 ? MIN_OUT_OF_SYSTEM_TRANSFER_SEC : MIN_IN_STATION_TRANSFER_SEC);
+        const leg2Refs = index.byStation.get(x1);
+        if (!leg2Refs) continue;
+
+        let checkedLeg2 = 0;
+        for (const ref2 of leg2Refs) {
+          if (ref2.depTime < minBoard2) continue;
+          if (ref2.depTime > minBoard2 + MAX_TRANSFER_WAIT_SEC) break;
+          if (ref2.tripIdx === ref1.tripIdx) continue;
+          if (++checkedLeg2 > 10) break;
+
+          const trip2 = index.trips[ref2.tripIdx];
+          for (let k2 = ref2.stopIdx + 1; k2 < trip2.stops.length; k2++) {
+            const mid2 = trip2.stops[k2];
+            if (bestForTrip && mid2.arrTime >= bestForTrip.score) break;
+
+            const mid2Station = stationById.get(mid2.stationId);
+            const xfer2Ids = mid2Station?.transfers.length
+              ? [mid2.stationId, ...mid2Station.transfers]
+              : [mid2.stationId];
+
+            for (const x2 of xfer2Ids) {
+              const reachList = destReach.get(x2);
+              if (!reachList) continue;
+              const isOut2 = x2 !== mid2.stationId;
+              const minBoard3 =
+                mid2.arrTime +
+                (isOut2 ? MIN_OUT_OF_SYSTEM_TRANSFER_SEC : MIN_IN_STATION_TRANSFER_SEC);
+              const leg3Ref = findBestConnectingLeg(
+                reachList,
+                minBoard3,
+                ref1.tripIdx,
+                ref2.tripIdx
+              );
+              if (!leg3Ref) continue;
+
+              const score = leg3Ref.destArrTime + (isOut1 || isOut2 ? 180 : 0);
+              if (!bestForTrip || score < bestForTrip.score) {
+                const trip3 = index.trips[leg3Ref.tripIdx];
+                bestForTrip = {
+                  itin: makeItinerary(
+                    [
+                      makeLeg(trip1, ref1.stopIdx, k1, stationById),
+                      makeLeg(trip2, ref2.stopIdx, k2, stationById),
+                      makeLeg(trip3, leg3Ref.stopIdx, leg3Ref.destStopIdx, stationById),
+                    ],
+                    [mid1.stationId, mid2.stationId],
+                    isOut1 || isOut2
+                  ),
+                  score,
+                };
+              }
+            }
+          }
+        }
+      }
+    }
+
+    if (bestForTrip) {
+      twoTransfer.push(bestForTrip.itin);
+    }
+  }
+
+  return pruneItineraries(twoTransfer).slice(0, maxResults);
+}
+
+export function computeDestinationRoute(
+  dest: SavedDestination,
+  sortedStations: Station[],
+  distanceByStation: Map<string, number>,
+  index: LiveTripIndex,
+  stationById: Map<string, Station>,
+  nowSec: number
+): DestinationRouteResult {
+  const destStation = stationById.get(dest.stationId);
+  if (!destStation || sortedStations.length === 0) {
+    return { kind: 'missing_station' };
+  }
+
+  const closest = sortedStations[0];
+  if (closest.id === destStation.id) {
+    return { kind: 'at_destination', closestStation: closest };
+  }
+
+  const closestDist = distanceByStation.get(closest.id) ?? 0;
+  const destDist = distanceByStation.get(destStation.id) ?? Number.POSITIVE_INFINITY;
+
+  if (closest.transfers.includes(destStation.id)) {
+    return {
+      kind: 'walk_transfer',
+      originStation: closest,
+      originDistanceMiles: closestDist,
+      destStation,
+    };
+  }
+
+  const primary = findItineraries(closest.id, destStation.id, index, stationById, nowSec, 4);
+  if (primary.length > 0) {
+    let directAlternative: DirectAlternative | undefined;
+    if (primary[0].legs.length > 1) {
+      for (let i = 1; i < Math.min(sortedStations.length, 10); i++) {
+        const cand = sortedStations[i];
+        if (cand.id === destStation.id) continue;
+        const d = distanceByStation.get(cand.id) ?? 999;
+        if (d > DIRECT_ALT_MAX_MILES || d >= destDist) break;
+        const direct = findDirectItineraries(cand.id, destStation.id, index, stationById, nowSec);
+        if (direct.length > 0) {
+          const routeIds = Array.from(new Set(direct.slice(0, 6).map((it) => it.legs[0].routeId)));
+          directAlternative = {
+            station: cand,
+            distanceMiles: d,
+            routeIds,
+            nextDepartTime: direct[0].departTime,
+            nextArriveTime: direct[0].arriveTime,
+          };
+          break;
+        }
+      }
+    }
+    return {
+      kind: 'routes',
+      originStation: closest,
+      originDistanceMiles: closestDist,
+      isClosestStation: true,
+      destStation,
+      itineraries: primary,
+      directAlternative,
+    };
+  }
+
+  // Fallback: closest station has no live service reaching destination (e.g. closed overnight)
+  for (let i = 1; i < Math.min(sortedStations.length, 12); i++) {
+    const cand = sortedStations[i];
+    if (cand.id === destStation.id) continue;
+    const d = distanceByStation.get(cand.id) ?? 999;
+    if (d > FALLBACK_ORIGIN_MAX_MILES || d >= destDist) break;
+    const alt = findItineraries(cand.id, destStation.id, index, stationById, nowSec, 4);
+    if (alt.length > 0) {
+      return {
+        kind: 'routes',
+        originStation: cand,
+        originDistanceMiles: d,
+        isClosestStation: false,
+        destStation,
+        itineraries: alt,
+      };
+    }
+  }
+
+  return {
+    kind: 'no_trains',
+    originStation: closest,
+    originDistanceMiles: closestDist,
+    destStation,
+  };
+}

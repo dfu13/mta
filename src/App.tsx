@@ -4,12 +4,15 @@ import {
   Filter,
   LocateFixed,
   Map as MapIcon,
+  Navigation,
+  Pencil,
+  Plus,
   RefreshCw,
   Search,
   Star,
   X,
 } from 'lucide-react';
-import type { LiveTrain, Station, StaticSubwayData } from './types';
+import type { LiveTrain, SavedDestination, Station, StaticSubwayData } from './types';
 import {
   fetchLiveMtaSnapshot,
   loadStaticSubwayData,
@@ -18,8 +21,20 @@ import {
 import { SubwayMap, type UserLocation } from './components/SubwayMap';
 import { StopView } from './components/StopView';
 import { StationCard } from './components/StationCard';
+import { DestinationCard } from './components/DestinationCard';
+import { DestinationModal } from './components/DestinationModal';
+import { DestinationIconGlyph } from './components/DestinationIconGlyph';
 import { RouteBullet } from './components/RouteBullet';
 import { TrainInspector } from './components/TrainInspector';
+import {
+  buildTripIndex,
+  computeDestinationRoute,
+  formatNextActiveLabel,
+  formatScheduleSummary,
+  isDestinationActive,
+  loadDestinations,
+  saveDestinations,
+} from './utils/destinations';
 import {
   FILTER_ROUTES,
   haversineMiles,
@@ -76,6 +91,12 @@ export function App() {
   const [stopsSearchQuery, setStopsSearchQuery] = useState('');
 
   const [favoriteIdsList, setFavoriteIdsList] = useState<string[]>(() => loadFavorites());
+  const [destinations, setDestinations] = useState<SavedDestination[]>(() => loadDestinations());
+  const [manageDestinationsOpen, setManageDestinationsOpen] = useState(false);
+  const [destModalState, setDestModalState] = useState<{
+    editing: SavedDestination | null;
+    initialStationId?: string | null;
+  } | null>(null);
   const [userLocation, setUserLocation] = useState<UserLocation | null>(null);
   const [geoState, setGeoState] = useState<'idle' | 'locating' | 'granted' | 'denied' | 'outside'>('idle');
   const [flyRequest, setFlyRequest] = useState<{
@@ -97,7 +118,7 @@ export function App() {
     [staticData]
   );
 
-  // Migrate legacy favorite IDs once staticData loads so combined complexes stay deduplicated
+  // Migrate legacy favorite & destination IDs once staticData loads so combined complexes stay aligned
   useEffect(() => {
     if (!staticData) return;
     setFavoriteIdsList((prev) => {
@@ -109,6 +130,18 @@ export function App() {
         return prev;
       }
       return migrated;
+    });
+    setDestinations((prev) => {
+      let changed = false;
+      const migrated = prev.map((d) => {
+        const resolved = resolveStationId(d.stationId);
+        if (resolved !== d.stationId) {
+          changed = true;
+          return { ...d, stationId: resolved };
+        }
+        return d;
+      });
+      return changed ? migrated : prev;
     });
     if (selectedStationId) {
       const resolved = resolveStationId(selectedStationId);
@@ -127,6 +160,10 @@ export function App() {
       // Ignore storage quota errors
     }
   }, [favoriteIdsList]);
+
+  useEffect(() => {
+    saveDestinations(destinations);
+  }, [destinations]);
 
   // 1-second clock tick for smooth live countdown updates
   useEffect(() => {
@@ -298,6 +335,31 @@ export function App() {
     [resolveStationId]
   );
 
+  const handleOpenAddDestination = useCallback((initialStationId?: string | null) => {
+    setDestModalState({ editing: null, initialStationId: initialStationId ?? null });
+  }, []);
+
+  const handleOpenEditDestination = useCallback((destination: SavedDestination) => {
+    setDestModalState({ editing: destination });
+  }, []);
+
+  const handleSaveDestination = useCallback((saved: SavedDestination) => {
+    setDestinations((prev) => {
+      const exists = prev.some((d) => d.id === saved.id);
+      return exists ? prev.map((d) => (d.id === saved.id ? saved : d)) : [saved, ...prev];
+    });
+    setDestModalState(null);
+  }, []);
+
+  const handleDeleteDestination = useCallback((id: string) => {
+    setDestinations((prev) => {
+      const next = prev.filter((d) => d.id !== id);
+      if (next.length === 0) setManageDestinationsOpen(false);
+      return next;
+    });
+    setDestModalState(null);
+  }, []);
+
   const handleLocateFab = useCallback(() => {
     if (userLocation && isWithinNycMetro(userLocation.lat, userLocation.lon)) {
       setFlyRequest({
@@ -377,17 +439,26 @@ export function App() {
     [filterStationsByQuery, stopsSearchQuery]
   );
 
+  const hasNycLocation = Boolean(
+    userLocation && isWithinNycMetro(userLocation.lat, userLocation.lon)
+  );
+
+  const sortedStationsByDistance = useMemo(() => {
+    if (!staticData || !hasNycLocation) return [];
+    return [...staticData.stations].sort(
+      (a, b) => (distanceByStation.get(a.id) ?? 999) - (distanceByStation.get(b.id) ?? 999)
+    );
+  }, [staticData, hasNycLocation, distanceByStation]);
+
   const nearbyStations = useMemo(() => {
     if (!staticData) return [];
-    if (userLocation && isWithinNycMetro(userLocation.lat, userLocation.lon)) {
-      return [...staticData.stations]
-        .sort((a, b) => (distanceByStation.get(a.id) ?? 999) - (distanceByStation.get(b.id) ?? 999))
-        .slice(0, 16);
+    if (sortedStationsByDistance.length > 0) {
+      return sortedStationsByDistance.slice(0, 16);
     }
     return FEATURED_HUB_IDS.map((id) => stationById.get(id)).filter(
       (s): s is Station => Boolean(s)
     );
-  }, [staticData, userLocation, distanceByStation, stationById]);
+  }, [staticData, sortedStationsByDistance, stationById]);
 
   const favoriteStations = useMemo(
     () =>
@@ -395,6 +466,68 @@ export function App() {
         .map((id) => stationById.get(id))
         .filter((s): s is Station => Boolean(s)),
     [favoriteIdsList, stationById]
+  );
+
+  const destinationsByStation = useMemo(() => {
+    const map = new Map<string, SavedDestination[]>();
+    for (const d of destinations) {
+      const list = map.get(d.stationId);
+      if (list) list.push(d);
+      else map.set(d.stationId, [d]);
+    }
+    return map;
+  }, [destinations]);
+
+  const tripIndex = useMemo(
+    () => (liveData ? buildTripIndex(liveData.trips) : null),
+    [liveData]
+  );
+
+  // Re-evaluate schedules on minute boundaries (and whenever liveData refreshes every 15s)
+  const minuteBucket = Math.floor(nowMs / 60_000);
+
+  const destinationStates = useMemo(() => {
+    const evalMs = minuteBucket * 60_000;
+    const nowSec = Math.floor(Date.now() / 1000);
+    const closestId = sortedStationsByDistance[0]?.id ?? null;
+
+    return destinations
+      .map((dest) => {
+        const station = stationById.get(dest.stationId) ?? null;
+        const isActive = isDestinationActive(dest.schedule, evalMs);
+        const isAtDestination = Boolean(closestId && closestId === dest.stationId);
+        const route =
+          isActive && !isAtDestination && hasNycLocation && tripIndex && station
+            ? computeDestinationRoute(
+                dest,
+                sortedStationsByDistance,
+                distanceByStation,
+                tripIndex,
+                stationById,
+                nowSec
+              )
+            : null;
+        const nextActiveLabel = isActive ? null : formatNextActiveLabel(dest.schedule, evalMs);
+        return { dest, station, isActive, isAtDestination, route, nextActiveLabel };
+      });
+  }, [
+    destinations,
+    stationById,
+    sortedStationsByDistance,
+    distanceByStation,
+    tripIndex,
+    hasNycLocation,
+    minuteBucket,
+  ]);
+
+  const activeVisibleDestinations = useMemo(
+    () => destinationStates.filter((s) => s.station && s.isActive && !s.isAtDestination),
+    [destinationStates]
+  );
+
+  const activeAtHereDestinations = useMemo(
+    () => destinationStates.filter((s) => s.station && s.isActive && s.isAtDestination),
+    [destinationStates]
   );
 
   const visibleTrainCount = useMemo(() => {
@@ -701,6 +834,7 @@ export function App() {
                           nextArrivals={liveData?.nextByStation[st.id] ?? []}
                           distanceMiles={distanceByStation.get(st.id) ?? null}
                           isFavorite={favoriteIds.has(st.id)}
+                          destinationLabels={destinationsByStation.get(st.id)?.map((d) => d.label)}
                           nowMs={nowMs}
                           onSelect={handleSelectStation}
                           onToggleFavorite={handleToggleFavorite}
@@ -733,7 +867,165 @@ export function App() {
                     </div>
                   )}
 
-                  {/* Section 1: Saved Favorites */}
+                  {/* Section 1: Scheduled Destinations */}
+                  <div>
+                    <div className="section-head">
+                      <h2 className="section-label">
+                        Destinations
+                        {hasNycLocation && activeVisibleDestinations.length > 0
+                          ? ` (${activeVisibleDestinations.length})`
+                          : ''}
+                      </h2>
+                      <div className="section-head-actions">
+                        {destinations.length > 0 && (
+                          <button
+                            id="btn-manage-destinations"
+                            type="button"
+                            className="section-action"
+                            onClick={() => setManageDestinationsOpen((o) => !o)}
+                            aria-expanded={manageDestinationsOpen}
+                          >
+                            {manageDestinationsOpen ? 'Done' : `Manage (${destinations.length})`}
+                          </button>
+                        )}
+                        <button
+                          id="btn-add-destination"
+                          type="button"
+                          className="section-add-btn"
+                          onClick={() => handleOpenAddDestination(null)}
+                        >
+                          <Plus size={13} />
+                          <span>Add</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {manageDestinationsOpen && destinations.length > 0 && (
+                      <div className="dest-manage-list" id="destinations-manage-list">
+                        {destinationStates.map(({ dest, station, isActive, isAtDestination, nextActiveLabel }) => (
+                          <div key={dest.id} className="dest-manage-row">
+                            <div className="dest-manage-left">
+                              <div className={`dest-icon-badge ${dest.icon}`} aria-hidden="true">
+                                <DestinationIconGlyph icon={dest.icon} size={14} />
+                              </div>
+                              <div className="dest-manage-meta">
+                                <div className="dest-manage-title">
+                                  <span>{dest.label}</span>
+                                  <span className="dest-manage-station">
+                                    &middot; {station?.name ?? dest.stationId}
+                                  </span>
+                                </div>
+                                <div className="dest-manage-sub">
+                                  {formatScheduleSummary(dest.schedule)}
+                                </div>
+                              </div>
+                            </div>
+                            <div className="dest-manage-right">
+                              <span
+                                className={`dest-status-pill ${
+                                  isAtDestination ? 'here' : isActive ? 'active' : ''
+                                }`}
+                              >
+                                {isAtDestination
+                                  ? "You're here"
+                                  : isActive
+                                    ? 'Active now'
+                                    : nextActiveLabel ?? 'Inactive'}
+                              </span>
+                              <button
+                                type="button"
+                                className="dest-edit-btn"
+                                onClick={() => handleOpenEditDestination(dest)}
+                                aria-label={`Edit ${dest.label}`}
+                                title="Edit destination"
+                              >
+                                <Pencil size={14} />
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {destinations.length === 0 ? (
+                      <div className="empty-card">
+                        <div className="empty-card-icon">
+                          <Navigation size={18} />
+                        </div>
+                        <div className="empty-card-body">
+                          <span>
+                            Save places like Home or Work with a schedule to see live trains from your closest station.
+                          </span>
+                          <button
+                            id="btn-empty-add-destination"
+                            type="button"
+                            className="section-action"
+                            onClick={() => handleOpenAddDestination(null)}
+                          >
+                            + Add destination
+                          </button>
+                        </div>
+                      </div>
+                    ) : !hasNycLocation ? (
+                      <div className="empty-card">
+                        <div className="empty-card-icon">
+                          <LocateFixed size={18} />
+                        </div>
+                        <div className="empty-card-body">
+                          <span>
+                            Enable GPS (or preview from Midtown) to see live trains from your closest station to your scheduled destinations.
+                          </span>
+                          {geoState !== 'denied' && geoState !== 'outside' && (
+                            <div className="section-head-actions">
+                              <button
+                                type="button"
+                                className="section-action"
+                                onClick={handleUseMidtownDemo}
+                              >
+                                Preview Midtown
+                              </button>
+                              <button
+                                type="button"
+                                className="section-action"
+                                onClick={() => requestUserLocation(true)}
+                              >
+                                Use my GPS
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    ) : activeVisibleDestinations.length > 0 ? (
+                      <div className="destinations-grid">
+                        {activeVisibleDestinations.map(({ dest, station, route }) => (
+                          <DestinationCard
+                            key={dest.id}
+                            destination={dest}
+                            destStation={station!}
+                            route={route}
+                            nowMs={nowMs}
+                            onSelectStation={handleSelectStation}
+                            onEdit={handleOpenEditDestination}
+                          />
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="empty-card">
+                        <div className="empty-card-icon">
+                          <Navigation size={18} />
+                        </div>
+                        <div>
+                          {activeAtHereDestinations.length > 0
+                            ? `You're already closest to ${activeAtHereDestinations
+                                .map((s) => s.dest.label)
+                                .join(' & ')} — no other destinations are scheduled right now.`
+                            : 'No destinations are scheduled for right now.'}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Section 2: Saved Favorites */}
                   <div>
                     <div className="section-head">
                       <h2 className="section-label">
@@ -764,6 +1056,7 @@ export function App() {
                             nextArrivals={liveData?.nextByStation[st.id] ?? []}
                             distanceMiles={distanceByStation.get(st.id) ?? null}
                             isFavorite={true}
+                            destinationLabels={destinationsByStation.get(st.id)?.map((d) => d.label)}
                             nowMs={nowMs}
                             onSelect={handleSelectStation}
                             onToggleFavorite={handleToggleFavorite}
@@ -773,11 +1066,11 @@ export function App() {
                     )}
                   </div>
 
-                  {/* Section 2: Nearby Stops */}
+                  {/* Section 3: Nearby Stops */}
                   <div>
                     <div className="section-head">
                       <h2 className="section-label">
-                        {userLocation && isWithinNycMetro(userLocation.lat, userLocation.lon)
+                        {hasNycLocation && userLocation
                           ? userLocation.simulated
                             ? 'Nearby Stops — Midtown Preview'
                             : 'Closest Stops to You'
@@ -802,6 +1095,7 @@ export function App() {
                           nextArrivals={liveData?.nextByStation[st.id] ?? []}
                           distanceMiles={distanceByStation.get(st.id) ?? null}
                           isFavorite={favoriteIds.has(st.id)}
+                          destinationLabels={destinationsByStation.get(st.id)?.map((d) => d.label)}
                           nowMs={nowMs}
                           onSelect={handleSelectStation}
                           onToggleFavorite={handleToggleFavorite}
@@ -836,6 +1130,7 @@ export function App() {
               liveData={liveData}
               isRefreshing={isRefreshing}
               isFavorite={favoriteIds.has(selectedStation.id)}
+              stationDestinations={destinationsByStation.get(selectedStation.id) ?? []}
               userLocation={userLocation}
               nowMs={nowMs}
               backLabel={activeView === 'stops' ? 'Favorites & Nearby' : 'Map'}
@@ -844,10 +1139,26 @@ export function App() {
               onViewOnMap={handleViewSelectedOnMap}
               onRefresh={() => void fetchLive(true)}
               onToggleFavorite={handleToggleFavorite}
+              onAddDestination={handleOpenAddDestination}
+              onEditDestination={handleOpenEditDestination}
               onSelectStation={handleSelectStation}
             />
           </aside>
         </>
+      )}
+
+      {/* ADD / EDIT DESTINATION MODAL */}
+      {destModalState && staticData && (
+        <DestinationModal
+          stations={staticData.stations}
+          stationById={stationById}
+          distanceByStation={distanceByStation}
+          editing={destModalState.editing}
+          initialStationId={destModalState.initialStationId}
+          onSave={handleSaveDestination}
+          onDelete={handleDeleteDestination}
+          onClose={() => setDestModalState(null)}
+        />
       )}
 
       {/* MOBILE BOTTOM 2-TAB NAVIGATION BAR (Android & iOS) */}

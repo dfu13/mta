@@ -1,4 +1,11 @@
-import type { ArrivalItem, LiveTrain, StaticSubwayData, TrainStatus } from '../types';
+import type {
+  ArrivalItem,
+  LiveTrain,
+  LiveTripSchedule,
+  LiveTripStop,
+  StaticSubwayData,
+  TrainStatus,
+} from '../types';
 import { computeGeoBearing, sampleAlongPolyline } from '../utils/transit';
 
 const PATH_PROXY_URL = 'https://path-proxy.dfu-lfhs.workers.dev/';
@@ -130,11 +137,13 @@ export interface PathLiveResult {
   healthy: boolean;
   arrivalsByStation: Map<string, ArrivalItem[]>;
   trains: LiveTrain[];
+  trips: LiveTripSchedule[];
 }
 
 export async function fetchLivePathData(staticData: StaticSubwayData): Promise<PathLiveResult> {
   const arrivalsByStation = new Map<string, ArrivalItem[]>();
   const trains: LiveTrain[] = [];
+  const trips: LiveTripSchedule[] = [];
 
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), 8000);
@@ -142,7 +151,7 @@ export async function fetchLivePathData(staticData: StaticSubwayData): Promise<P
   try {
     const res = await fetch(PATH_PROXY_URL, { signal: controller.signal });
     if (!res.ok) {
-      return { healthy: false, arrivalsByStation, trains };
+      return { healthy: false, arrivalsByStation, trains, trips };
     }
     const json = (await res.json()) as RidePathResponse;
     const nowSec = Math.floor(Date.now() / 1000);
@@ -347,10 +356,97 @@ export async function fetchLivePathData(staticData: StaticSubwayData): Promise<P
       }
     }
 
-    return { healthy: true, arrivalsByStation, trains };
+    // Build deduplicated live PATH trip schedules for destination routing
+    const tripBuckets = new Map<
+      string,
+      {
+        corridor: PathCorridorSpec;
+        routeId: string;
+        headSign: string;
+        earliestIdx: number;
+        observedTimes: Map<number, number>;
+      }
+    >();
+
+    for (let cIdx = 0; cIdx < PATH_CORRIDORS.length; cIdx++) {
+      const corridor = PATH_CORRIDORS[cIdx];
+      // Precompute remaining travel time from each stop index to the terminal
+      const remToEnd = new Array<number>(corridor.stops.length).fill(0);
+      for (let i = corridor.stops.length - 2; i >= 0; i--) {
+        remToEnd[i] = remToEnd[i + 1] + corridor.durations[i];
+      }
+
+      for (let i = 0; i < corridor.stops.length; i++) {
+        const code = corridor.stops[i];
+        const msgs = (byStationCode.get(code) ?? []).filter((m) => {
+          if (m.dir !== corridor.dir || m.target !== corridor.target) return false;
+          if (!corridor.routeIds.includes(m.routeId)) return false;
+          if (corridor.viaHoboken === true && !m.viaHoboken) return false;
+          if (corridor.viaHoboken === false && m.viaHoboken) return false;
+          return true;
+        });
+
+        for (const m of msgs) {
+          const estTerminalArr = m.arrTime + remToEnd[i];
+          const bucketKey = `${cIdx}-${m.routeId}-${Math.round(estTerminalArr / 120)}`;
+          let bucket = tripBuckets.get(bucketKey);
+          if (!bucket) {
+            bucket = {
+              corridor,
+              routeId: m.routeId,
+              headSign: m.headSign,
+              earliestIdx: i,
+              observedTimes: new Map(),
+            };
+            tripBuckets.set(bucketKey, bucket);
+          }
+          if (i < bucket.earliestIdx) bucket.earliestIdx = i;
+          const prevObs = bucket.observedTimes.get(i);
+          if (prevObs === undefined || m.arrTime < prevObs) {
+            bucket.observedTimes.set(i, m.arrTime);
+          }
+        }
+      }
+    }
+
+    for (const [key, bucket] of tripBuckets.entries()) {
+      const { corridor, earliestIdx, observedTimes } = bucket;
+      const stops: LiveTripStop[] = [];
+      let runningTime = observedTimes.get(earliestIdx) ?? nowSec;
+
+      for (let k = earliestIdx; k < corridor.stops.length; k++) {
+        const obs = observedTimes.get(k);
+        if (obs !== undefined && obs >= runningTime - 60) {
+          runningTime = Math.max(runningTime, obs);
+        }
+        const stationId = `PATH_${corridor.stops[k]}`;
+        if (staticData.stops[stationId]) {
+          stops.push({
+            stationId,
+            arrTime: runningTime,
+            depTime: runningTime,
+          });
+        }
+        if (k < corridor.durations.length) {
+          runningTime += corridor.durations[k];
+        }
+      }
+
+      if (stops.length >= 2) {
+        trips.push({
+          tripId: `path-trip-${key}`,
+          routeId: bucket.routeId,
+          direction: corridor.dir,
+          destination: bucket.headSign,
+          stops,
+        });
+      }
+    }
+
+    return { healthy: true, arrivalsByStation, trains, trips };
   } catch (err) {
     console.warn('PATH live fetch failed (MTA feeds unaffected):', err);
-    return { healthy: false, arrivalsByStation, trains };
+    return { healthy: false, arrivalsByStation, trains, trips };
   } finally {
     window.clearTimeout(timer);
   }
