@@ -29,6 +29,7 @@ import { TrainInspector } from './components/TrainInspector';
 import {
   buildTripIndex,
   computeDestinationRoute,
+  computeRouteToStation,
   formatNextActiveLabel,
   formatScheduleSummary,
   isDestinationActive,
@@ -529,6 +530,32 @@ export function App() {
     () => destinationStates.filter((s) => s.station && s.isActive && s.isAtDestination),
     [destinationStates]
   );
+
+  const selectedStationRoute = useMemo(() => {
+    if (!selectedStation || !hasNycLocation || !tripIndex) return null;
+    const existing = destinationStates.find(
+      (s) => s.dest.stationId === selectedStation.id && s.route !== null
+    );
+    if (existing?.route) return existing.route;
+    const nowSec = Math.floor(Date.now() / 1000);
+    return computeRouteToStation(
+      selectedStation.id,
+      sortedStationsByDistance,
+      distanceByStation,
+      tripIndex,
+      stationById,
+      nowSec
+    );
+  }, [
+    selectedStation,
+    hasNycLocation,
+    tripIndex,
+    destinationStates,
+    sortedStationsByDistance,
+    distanceByStation,
+    stationById,
+    minuteBucket,
+  ]);
 
   const visibleTrainCount = useMemo(() => {
     if (!liveData) return 0;
@@ -1138,6 +1165,8 @@ export function App() {
               isRefreshing={isRefreshing}
               isFavorite={favoriteIds.has(selectedStation.id)}
               stationDestinations={destinationsByStation.get(selectedStation.id) ?? []}
+              routeToStation={selectedStationRoute}
+              hasNycLocation={hasNycLocation}
               userLocation={userLocation}
               nowMs={nowMs}
               backLabel={activeView === 'stops' ? 'Back' : 'Map'}
@@ -1149,6 +1178,8 @@ export function App() {
               onAddDestination={handleOpenAddDestination}
               onEditDestination={handleOpenEditDestination}
               onSelectStation={handleSelectStation}
+              onRequestLocation={() => requestUserLocation(true)}
+              onUseMidtownDemo={handleUseMidtownDemo}
             />
           </aside>
         </>

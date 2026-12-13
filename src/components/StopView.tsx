@@ -15,9 +15,15 @@ import {
 } from 'lucide-react';
 import type { ArrivalItem, SavedDestination, Station } from '../types';
 import { buildStationDepartures, type LiveClientSnapshot } from '../services/mtaClient';
-import { formatScheduleSummary } from '../utils/destinations';
+import {
+  formatScheduleSummary,
+  getTransferWalkMinutes,
+  NEARBY_WALK_MAX_MINUTES,
+  type DestinationRouteResult,
+} from '../utils/destinations';
 import { DestinationIconGlyph } from './DestinationIconGlyph';
 import { RouteBullet } from './RouteBullet';
+import { getUpcomingRouteOptions, RouteOptionsList } from './RouteOptionsList';
 import {
   formatClockTime,
   formatDistance,
@@ -33,6 +39,8 @@ interface StopViewProps {
   isRefreshing: boolean;
   isFavorite: boolean;
   stationDestinations: SavedDestination[];
+  routeToStation: DestinationRouteResult | null;
+  hasNycLocation: boolean;
   userLocation: UserLocation | null;
   nowMs: number;
   backLabel: string;
@@ -44,6 +52,8 @@ interface StopViewProps {
   onAddDestination: (stationId: string) => void;
   onEditDestination: (destination: SavedDestination) => void;
   onSelectStation: (stationId: string) => void;
+  onRequestLocation: () => void;
+  onUseMidtownDemo: () => void;
 }
 
 function formatStatusLabel(item: ArrivalItem): string {
@@ -61,6 +71,8 @@ export function StopView({
   isRefreshing,
   isFavorite,
   stationDestinations,
+  routeToStation,
+  hasNycLocation,
   userLocation,
   nowMs,
   backLabel,
@@ -72,13 +84,17 @@ export function StopView({
   onAddDestination,
   onEditDestination,
   onSelectStation,
+  onRequestLocation,
+  onUseMidtownDemo,
 }: StopViewProps) {
   const [routeFilter, setRouteFilter] = useState<string | null>(null);
   const [alertsExpanded, setAlertsExpanded] = useState(false);
+  const [directionsExpanded, setDirectionsExpanded] = useState(true);
 
   useEffect(() => {
     setRouteFilter(null);
     setAlertsExpanded(false);
+    setDirectionsExpanded(true);
   }, [station.id]);
 
   const data = useMemo(() => {
@@ -134,6 +150,22 @@ export function StopView({
   const updatedSecAgo = data
     ? Math.max(0, Math.floor((nowMs - data.updatedAt) / 1000))
     : null;
+
+  const isAtStation = routeToStation?.kind === 'at_destination';
+  const upcomingDirections = getUpcomingRouteOptions(routeToStation, nowMs, 4);
+  const directionOriginIds = new Set(upcomingDirections.map((o) => o.originStation.id));
+  const directionsSubtitle =
+    !hasNycLocation
+      ? ''
+      : !routeToStation
+        ? 'Checking routes…'
+        : routeToStation.kind === 'walk_transfer'
+          ? `~${routeToStation.walkMinutes}m walk`
+          : routeToStation.kind === 'routes' && directionOriginIds.size > 1
+            ? `From ${directionOriginIds.size} stations (${NEARBY_WALK_MAX_MINUTES}m walk)`
+            : routeToStation.kind === 'routes' && upcomingDirections.length > 0
+              ? `From ${upcomingDirections[0].originStation.name} · ${upcomingDirections[0].walkMinutes}m walk`
+              : '';
 
   return (
     <div className="stop-view" id="stop-departures-view">
@@ -308,6 +340,53 @@ export function StopView({
           </div>
         )}
 
+        {!isAtStation && (
+          <section className="direction-board" aria-label="How to get here">
+            <button
+              type="button"
+              className={`get-here-toggle ${directionsExpanded ? 'expanded' : ''}`}
+              onClick={() => setDirectionsExpanded((v) => !v)}
+              aria-expanded={directionsExpanded}
+            >
+              <span className="direction-title">
+                <Navigation size={13} />
+                <span>How to get here</span>
+              </span>
+              <span className="get-here-toggle-right">
+                {directionsSubtitle && (
+                  <span className="direction-sub" title={directionsSubtitle}>
+                    {directionsSubtitle}
+                  </span>
+                )}
+                {directionsExpanded ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+              </span>
+            </button>
+
+            {directionsExpanded &&
+              (hasNycLocation ? (
+                <RouteOptionsList
+                  route={routeToStation}
+                  destStation={station}
+                  nowMs={nowMs}
+                  maxOptions={4}
+                  onSelectStation={onSelectStation}
+                />
+              ) : (
+                <div className="get-here-prompt">
+                  <span>Enable location to see live routes here.</span>
+                  <div className="get-here-prompt-actions">
+                    <button type="button" className="section-action" onClick={onUseMidtownDemo}>
+                      Preview Midtown
+                    </button>
+                    <button type="button" className="section-action" onClick={onRequestLocation}>
+                      Use GPS
+                    </button>
+                  </div>
+                </div>
+              ))}
+          </section>
+        )}
+
         <section className="direction-board" aria-label={isPathStation ? 'To New York departures' : 'Northbound departures'}>
           <div className="direction-header">
             <div className="direction-title">
@@ -438,7 +517,12 @@ export function StopView({
                     ))}
                   </div>
                 </div>
-                <ChevronRight size={16} color="var(--ink-muted)" />
+                <span className="transfer-btn-right">
+                  <span className="transfer-walk-meta">
+                    ~{getTransferWalkMinutes(station, tr)} min
+                  </span>
+                  <ChevronRight size={16} color="var(--ink-muted)" />
+                </span>
               </button>
             ))}
           </div>

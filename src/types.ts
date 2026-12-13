@@ -62,6 +62,24 @@ export interface ConnectorFeature {
   };
 }
 
+export interface PathScheduledCorridor {
+  id: string;
+  routeId: string;
+  dir: 'N' | 'S';
+  headsign: string;
+  stops: string[];
+  /** Compact trips: [originMinFromMidnight, offsetMin1, ...]; -1 = stop skipped (e.g. overnight closure) */
+  weekday: number[][];
+  saturday: number[][];
+  sunday: number[][];
+}
+
+export interface PathScheduleData {
+  generatedAt: string;
+  source: string;
+  corridors: PathScheduledCorridor[];
+}
+
 export interface StaticSubwayData {
   routes: Record<string, RouteMeta>;
   stations: Station[];
@@ -75,6 +93,7 @@ export interface StaticSubwayData {
     type: 'FeatureCollection';
     features: LineFeature[];
   };
+  pathSchedule?: PathScheduleData;
 }
 
 export type TrainStatus = 'STOPPED_AT' | 'INCOMING_AT' | 'IN_TRANSIT_TO';
@@ -172,13 +191,15 @@ export interface LiveTripStop {
   depTime: number;
 }
 
+export type TripTiming = 'live' | 'scheduled' | 'estimated';
+
 export interface LiveTripSchedule {
   tripId: string;
   routeId: string;
   direction: 'N' | 'S';
   destination: string;
   stops: LiveTripStop[];
-  /** True when projected past a short live-feed horizon (e.g. PATH) using current headway. */
-  estimated?: boolean;
+  /** Omitted or 'live' for real-time feeds; 'scheduled' for bundled timetable; 'estimated' for headway fallback. */
+  timing?: TripTiming;
 }
 

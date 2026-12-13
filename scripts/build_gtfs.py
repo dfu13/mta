@@ -671,21 +671,21 @@ if os.path.exists(f'{PATH_GTFS_DIR}/stops.txt') and os.path.exists(f'{PATH_GTFS_
         for sid, pts in path_shapes_raw.items()
     }
 
-    # Map PATH GTFS parent stop_id -> (canonical code, display name, city/borough, nearby MTA complex id, PATH lines, snap shape)
+    # Map PATH GTFS parent stop_id -> (canonical code, display name, city/borough, nearby MTA complex ids, PATH lines, snap shape)
     PATH_STOP_META = {
-        '26733': ('PATH_NWK', 'Newark Penn Station (PATH)', 'Newark, NJ', None, ['PATH_RED'], 'p_4496'),
-        '26729': ('PATH_HAR', 'Harrison (PATH)', 'Harrison, NJ', None, ['PATH_RED'], 'p_4496'),
-        '26731': ('PATH_JSQ', 'Journal Square (PATH)', 'Jersey City, NJ', None, ['PATH_RED', 'PATH_YEL'], 'p_4496'),
-        '26728': ('PATH_GRV', 'Grove St (PATH)', 'Jersey City, NJ', None, ['PATH_RED', 'PATH_YEL'], 'p_4496'),
-        '26727': ('PATH_EXP', 'Exchange Place (PATH)', 'Jersey City, NJ', None, ['PATH_RED', 'PATH_GRN'], 'p_4496'),
-        '26732': ('PATH_NEW', 'Newport (PATH)', 'Jersey City, NJ', None, ['PATH_GRN', 'PATH_YEL'], 'p_4498'),
-        '26730': ('PATH_HOB', 'Hoboken (PATH)', 'Hoboken, NJ', None, ['PATH_GRN', 'PATH_BLU'], 'p_4498'),
-        '26734': ('PATH_WTC', 'World Trade Center (PATH)', 'Manhattan', '228', ['PATH_RED', 'PATH_GRN'], 'p_4496'),
-        '26726': ('PATH_CHR', 'Christopher St (PATH)', 'Manhattan', '133', ['PATH_BLU', 'PATH_YEL'], 'p_4498'),
-        '26725': ('PATH_09S', '9th St (PATH)', 'Manhattan', 'A32', ['PATH_BLU', 'PATH_YEL'], 'p_4498'),
-        '26722': ('PATH_14S', '14th St (PATH)', 'Manhattan', '132', ['PATH_BLU', 'PATH_YEL'], 'p_4498'),
-        '26723': ('PATH_23S', '23rd St (PATH)', 'Manhattan', 'D18', ['PATH_BLU', 'PATH_YEL'], 'p_4498'),
-        '26724': ('PATH_33S', '33rd St (PATH)', 'Manhattan', 'D17', ['PATH_BLU', 'PATH_YEL'], 'p_4498'),
+        '26733': ('PATH_NWK', 'Newark Penn Station (PATH)', 'Newark, NJ', [], ['PATH_RED'], 'p_4496'),
+        '26729': ('PATH_HAR', 'Harrison (PATH)', 'Harrison, NJ', [], ['PATH_RED'], 'p_4496'),
+        '26731': ('PATH_JSQ', 'Journal Square (PATH)', 'Jersey City, NJ', [], ['PATH_RED', 'PATH_YEL'], 'p_4496'),
+        '26728': ('PATH_GRV', 'Grove St (PATH)', 'Jersey City, NJ', [], ['PATH_RED', 'PATH_YEL'], 'p_4496'),
+        '26727': ('PATH_EXP', 'Exchange Place (PATH)', 'Jersey City, NJ', [], ['PATH_RED', 'PATH_GRN'], 'p_4496'),
+        '26732': ('PATH_NEW', 'Newport (PATH)', 'Jersey City, NJ', [], ['PATH_GRN', 'PATH_YEL'], 'p_4498'),
+        '26730': ('PATH_HOB', 'Hoboken (PATH)', 'Hoboken, NJ', [], ['PATH_GRN', 'PATH_BLU'], 'p_4498'),
+        '26734': ('PATH_WTC', 'World Trade Center (PATH)', 'Manhattan', ['138', '228', '229'], ['PATH_RED', 'PATH_GRN'], 'p_4496'),
+        '26726': ('PATH_CHR', 'Christopher St (PATH)', 'Manhattan', ['133'], ['PATH_BLU', 'PATH_YEL'], 'p_4498'),
+        '26725': ('PATH_09S', '9th St (PATH)', 'Manhattan', ['A32'], ['PATH_BLU', 'PATH_YEL'], 'p_4498'),
+        '26722': ('PATH_14S', '14th St (PATH)', 'Manhattan', ['132'], ['PATH_BLU', 'PATH_YEL'], 'p_4498'),
+        '26723': ('PATH_23S', '23rd St (PATH)', 'Manhattan', ['D18'], ['PATH_BLU', 'PATH_YEL'], 'p_4498'),
+        '26724': ('PATH_33S', '33rd St (PATH)', 'Manhattan', ['D17', '128'], ['PATH_BLU', 'PATH_YEL'], 'p_4498'),
     }
 
     path_coords = {}
@@ -693,7 +693,7 @@ if os.path.exists(f'{PATH_GTFS_DIR}/stops.txt') and os.path.exists(f'{PATH_GTFS_
         for r in csv.DictReader(f):
             gid = r['stop_id']
             if gid in PATH_STOP_META:
-                code, name, boro, mta_link, path_rts, snap_shid = PATH_STOP_META[gid]
+                code, name, boro, mta_links, path_rts, snap_shid = PATH_STOP_META[gid]
                 raw_lat, raw_lon = float(r['stop_lat']), float(r['stop_lon'])
                 snap_poly = path_shapes.get(snap_shid)
                 if snap_poly:
@@ -704,7 +704,7 @@ if os.path.exists(f'{PATH_GTFS_DIR}/stops.txt') and os.path.exists(f'{PATH_GTFS_
                 path_coords[code] = (lon, lat)
                 parents[code] = {'id': code, 'name': name, 'lat': lat, 'lon': lon, 'parent': '', 'locationType': '1'}
                 stop_to_station[code] = code
-                transfers = [mta_link] if (mta_link and mta_link in station_by_id) else []
+                transfers = [mid for mid in mta_links if mid in station_by_id]
                 st_obj = {
                     'id': code,
                     'name': name,
@@ -720,9 +720,9 @@ if os.path.exists(f'{PATH_GTFS_DIR}/stops.txt') and os.path.exists(f'{PATH_GTFS_
                 }
                 stations.append(st_obj)
                 station_by_id[code] = st_obj
-                if mta_link and mta_link in station_by_id:
-                    if code not in station_by_id[mta_link]['transfers']:
-                        station_by_id[mta_link]['transfers'].append(code)
+                for mid in transfers:
+                    if code not in station_by_id[mid]['transfers']:
+                        station_by_id[mid]['transfers'].append(code)
 
     # Physical PATH segment geometries (shared across trunks + train interpolation)
     PATH_SEGMENT_SHAPES = {

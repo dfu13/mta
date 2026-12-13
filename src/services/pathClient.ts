@@ -3,6 +3,7 @@ import type {
   LiveTrain,
   LiveTripSchedule,
   LiveTripStop,
+  PathScheduledCorridor,
   StaticSubwayData,
   TrainStatus,
 } from '../types';
@@ -13,6 +14,7 @@ const PATH_PROXY_URL = 'https://path-proxy.dfu-lfhs.workers.dev/';
 const PATH_PROJECTION_HORIZON_SEC = 7200; // match MTA trip horizon (2 hours)
 const MIN_PROJECTED_HEADWAY_SEC = 300; // 5 min floor
 const MAX_PROJECTED_HEADWAY_SEC = 2400; // 40 min ceiling (overnight PATH)
+const LIVE_DEDUPE_BUFFER_SEC = 180; // 3 min buffer past last live origin departure
 
 function median(values: number[]): number {
   const sorted = [...values].sort((a, b) => a - b);
@@ -32,6 +34,118 @@ function defaultPathHeadwaySec(nowMs: number): number {
     return isPeak ? 480 : 900; // 8 min peak, 15 min off-peak
   }
   return 1200; // 20 min weekend daytime
+}
+
+const nycDateFormatter = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/New_York',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  weekday: 'short',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hourCycle: 'h23',
+});
+
+function getNycCalendarParts(epochMs: number) {
+  const parts = nycDateFormatter.formatToParts(new Date(epochMs));
+  let year = 0;
+  let month = 0;
+  let day = 0;
+  let hour = 0;
+  let minute = 0;
+  let second = 0;
+  let weekday = '';
+  for (const p of parts) {
+    if (p.type === 'year') year = Number(p.value);
+    else if (p.type === 'month') month = Number(p.value);
+    else if (p.type === 'day') day = Number(p.value);
+    else if (p.type === 'hour') hour = Number(p.value) % 24;
+    else if (p.type === 'minute') minute = Number(p.value);
+    else if (p.type === 'second') second = Number(p.value);
+    else if (p.type === 'weekday') weekday = p.value;
+  }
+  return { year, month, day, hour, minute, second, weekday };
+}
+
+function nycWallMinuteToEpochSec(
+  year: number,
+  month: number,
+  day: number,
+  minuteOfDay: number
+): number {
+  const dayOffset = Math.floor(minuteOfDay / 1440);
+  const remMin = ((minuteOfDay % 1440) + 1440) % 1440;
+  const h = Math.floor(remMin / 60);
+  const m = remMin % 60;
+  const utcTarget = Date.UTC(year, month - 1, day + dayOffset, h, m, 0);
+  const guess = utcTarget + 5 * 3600_000; // initial EST guess
+  const p = getNycCalendarParts(guess);
+  const seenAsUtc = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second);
+  return Math.floor((guess - (seenAsUtc - utcTarget)) / 1000);
+}
+
+type DayBucket = 'weekday' | 'saturday' | 'sunday';
+
+function weekdayToBucket(weekday: string): DayBucket {
+  if (weekday === 'Sat') return 'saturday';
+  if (weekday === 'Sun') return 'sunday';
+  return 'weekday';
+}
+
+interface ExpandedScheduledTrip {
+  depSec: number;
+  stops: LiveTripStop[];
+}
+
+function buildNycServiceDays(nowSec: number) {
+  const today = getNycCalendarParts(nowSec * 1000);
+  return [-1, 0, 1].map((offset) => {
+    const dt = new Date(Date.UTC(today.year, today.month - 1, today.day + offset, 12, 0, 0));
+    const y = dt.getUTCFullYear();
+    const m = dt.getUTCMonth() + 1;
+    const d = dt.getUTCDate();
+    const midnightSec = nycWallMinuteToEpochSec(y, m, d, 0);
+    const noonSec = nycWallMinuteToEpochSec(y, m, d, 720);
+    const isNormalDay = noonSec - midnightSec === 43200;
+    const bucket = weekdayToBucket(getNycCalendarParts(noonSec * 1000).weekday);
+    const toEpoch = (minOfDay: number) =>
+      isNormalDay ? midnightSec + minOfDay * 60 : nycWallMinuteToEpochSec(y, m, d, minOfDay);
+    return { bucket, toEpoch };
+  });
+}
+
+function expandScheduledCorridorTrips(
+  sc: PathScheduledCorridor,
+  serviceDays: ReturnType<typeof buildNycServiceDays>,
+  minDepSec: number,
+  maxDepSec: number,
+  staticData: StaticSubwayData
+): ExpandedScheduledTrip[] {
+  const out: ExpandedScheduledTrip[] = [];
+  for (const day of serviceDays) {
+    const rows = sc[day.bucket];
+    for (const row of rows) {
+      const originMin = row[0];
+      const depSec = day.toEpoch(originMin);
+      if (depSec < minDepSec || depSec > maxDepSec) continue;
+      const stops: LiveTripStop[] = [];
+      for (let k = 0; k < sc.stops.length; k++) {
+        const off = k === 0 ? 0 : row[k];
+        if (off < 0) continue; // skipped stop (e.g. overnight 9 St / 23 St closure)
+        const stationId = sc.stops[k];
+        if (!staticData.stops[stationId]) continue;
+        const t = day.toEpoch(originMin + off);
+        stops.push({ stationId, arrTime: t, depTime: t });
+      }
+      if (stops.length >= 2) {
+        out.push({ depSec, stops });
+      }
+    }
+  }
+  out.sort((a, b) => a.depSec - b.depSec);
+  return out;
 }
 
 interface RidePathMessage {
@@ -523,10 +637,16 @@ export async function fetchLivePathData(staticData: StaticSubwayData): Promise<P
     }
 
     // RidePATH only publishes the next ~2 departures per destination (~10–40 min ahead),
-    // which is shorter than many MTA-to-PATH rides. Project estimated follow-up trips for
-    // currently active corridors (for destination routing only — never station boards or map).
+    // which is shorter than many MTA-to-PATH rides. Append bundled timetable trips (or
+    // headway-estimated trips as fallback) strictly for destination routing — never station
+    // boards or live map trains.
+    const horizonSec = nowSec + PATH_PROJECTION_HORIZON_SEC;
+    const activeByKey = new Map<string, CorridorProjectionStat>();
     const winnerByOd = new Map<string, CorridorProjectionStat>();
     for (const stat of activeCorridors) {
+      const originId = `PATH_${stat.corridor.stops[0]}`;
+      const targetId = `PATH_${stat.corridor.target}`;
+      activeByKey.set(`${stat.routeId}|${stat.corridor.dir}|${originId}|${targetId}`, stat);
       // Avoid double-projecting mutually exclusive services (e.g. JSQ-33S direct vs via Hoboken)
       const odKey = `${stat.corridor.stops[0]}|${stat.corridor.target}|${stat.corridor.dir}`;
       const prev = winnerByOd.get(odKey);
@@ -535,9 +655,71 @@ export async function fetchLivePathData(staticData: StaticSubwayData): Promise<P
       }
     }
 
+    const coveredOdKeys = new Set<string>();
+    const scheduledCorridorKeys = new Set<string>();
+    if (staticData.pathSchedule?.corridors.length) {
+      const serviceDays = buildNycServiceDays(nowSec);
+      for (const sc of staticData.pathSchedule.corridors) {
+        const originId = sc.stops[0];
+        const targetId = sc.stops[sc.stops.length - 1];
+        const key = `${sc.routeId}|${sc.dir}|${originId}|${targetId}`;
+        const odKey = `${originId.replace('PATH_', '')}|${targetId.replace('PATH_', '')}|${sc.dir}`;
+        const stat = activeByKey.get(key);
+
+        const windowTrips = expandScheduledCorridorTrips(
+          sc,
+          serviceDays,
+          nowSec - 3600,
+          horizonSec,
+          staticData
+        );
+        if (windowTrips.length > 0) {
+          scheduledCorridorKeys.add(key);
+        }
+
+        let cutoffSec: number;
+        if (stat) {
+          cutoffSec = stat.latestOriginDep + LIVE_DEDUPE_BUFFER_SEC;
+        } else {
+          // If the timetable expects a train right now (past 10m to next 15m) yet RidePATH
+          // shows zero live trains on this corridor, treat it as suspended/replaced today.
+          const expectedNow = windowTrips.some(
+            (t) => t.depSec >= nowSec - 600 && t.depSec <= nowSec + 900
+          );
+          if (expectedNow) continue;
+          // Otherwise the corridor simply starts later in the 2-hour window (e.g. 10 AM switch)
+          cutoffSec = nowSec + 900;
+        }
+
+        let emitted = 0;
+        for (const st of windowTrips) {
+          if (st.depSec <= cutoffSec || st.depSec > horizonSec) continue;
+          trips.push({
+            tripId: `path-sched-${sc.id}-${st.depSec}`,
+            routeId: sc.routeId,
+            direction: sc.dir,
+            destination: sc.headsign,
+            stops: st.stops,
+            timing: 'scheduled',
+          });
+          emitted++;
+        }
+        if (emitted > 0) coveredOdKeys.add(odKey);
+      }
+    }
+
+    // Headway-based fallback: only when no timetable is loaded, or a live corridor has zero
+    // scheduled trips around now (e.g. holiday/special service pattern) and no sibling O/D
+    // service already covers the upcoming window.
     const fallbackHeadway = defaultPathHeadwaySec(nowSec * 1000);
-    const horizonSec = nowSec + PATH_PROJECTION_HORIZON_SEC;
-    for (const stat of winnerByOd.values()) {
+    for (const [odKey, stat] of winnerByOd.entries()) {
+      if (coveredOdKeys.has(odKey)) continue;
+      const originId = `PATH_${stat.corridor.stops[0]}`;
+      const targetId = `PATH_${stat.corridor.target}`;
+      const key = `${stat.routeId}|${stat.corridor.dir}|${originId}|${targetId}`;
+      // Respect end-of-service: if the timetable had trips recently and simply ended for the night, don't fabricate more
+      if (staticData.pathSchedule && scheduledCorridorKeys.has(key)) continue;
+
       const rawHeadway = routeHeadways.get(stat.routeId) ?? stat.headwaySec ?? fallbackHeadway;
       const clamped = Math.min(
         MAX_PROJECTED_HEADWAY_SEC,
@@ -571,7 +753,7 @@ export async function fetchLivePathData(staticData: StaticSubwayData): Promise<P
             direction: stat.corridor.dir,
             destination: stat.headSign,
             stops,
-            estimated: true,
+            timing: 'estimated',
           });
         }
         dep += headwaySec;
