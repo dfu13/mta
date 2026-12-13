@@ -38,10 +38,11 @@ export interface LineFeature {
   type: 'Feature';
   properties: {
     routeId: string;
+    routes?: string[];
     trunk: string;
     color: string;
     offsetSlot: number;
-    shapeId: string;
+    shapeId?: string;
   };
   geometry: {
     type: 'LineString';

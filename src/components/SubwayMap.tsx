@@ -516,13 +516,17 @@ export function SubwayMap({
     if (src) {
       src.setData({
         type: 'FeatureCollection',
-        features: staticData.lines.features.map((f) => ({
-          ...f,
-          properties: {
-            ...f.properties,
-            matchesFilter: routeMatchesFilter(f.properties.routeId, activeLineFilter) ? 1 : 0,
-          },
-        })),
+        features: staticData.lines.features.map((f) => {
+          const featureRoutes = f.properties.routes ?? [f.properties.routeId];
+          const matches = featureRoutes.some((r) => routeMatchesFilter(r, activeLineFilter));
+          return {
+            ...f,
+            properties: {
+              ...f.properties,
+              matchesFilter: matches ? 1 : 0,
+            },
+          };
+        }),
       });
     }
 

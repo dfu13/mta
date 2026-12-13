@@ -1,11 +1,16 @@
 import csv
 import json
 import math
+import heapq
 import collections
 import os
 
 GTFS_DIR = '/tmp/gtfs_subway'
-OUT_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'public', 'subway-static.json')
+OUT_PATH = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    'public',
+    'subway-static.json',
+)
 
 def haversine_m(lat1, lon1, lat2, lon2):
     R = 6371000.0
@@ -15,6 +20,12 @@ def haversine_m(lat1, lon1, lat2, lon2):
     a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
     return 2.0 * R * math.asin(math.sqrt(min(1.0, a)))
 
+def polyline_length_m(pts):
+    total = 0.0
+    for i in range(len(pts) - 1):
+        total += haversine_m(pts[i][1], pts[i][0], pts[i + 1][1], pts[i + 1][0])
+    return total
+
 def bearing_deg(lon1, lat1, lon2, lat2):
     dl = math.radians(lon2 - lon1)
     p1, p2 = math.radians(lat1), math.radians(lat2)
@@ -23,11 +34,10 @@ def bearing_deg(lon1, lat1, lon2, lat2):
     return (math.degrees(math.atan2(y, x)) + 360.0) % 360.0
 
 def angle_diff_180(a, b):
-    """Smallest angle between two undirected line orientations in [0, 90]."""
     d = abs((a % 180.0) - (b % 180.0))
     return min(d, 180.0 - d)
 
-def rdp(points, eps=0.00010):
+def rdp(points, eps=0.00009):
     if len(points) < 3:
         return points
     x1, y1 = points[0]
@@ -50,6 +60,45 @@ def rdp(points, eps=0.00010):
         right = rdp(points[idx:], eps)
         return left[:-1] + right
     return [points[0], points[-1]]
+
+def chaikin_smooth(pts, iterations=2):
+    """Smooth polygonal corners into clean organic transit curves while pinning endpoints."""
+    if len(pts) < 3:
+        return pts
+    cur = list(pts)
+    for _ in range(iterations):
+        nxt = [cur[0]]
+        for i in range(len(cur) - 1):
+            x1, y1 = cur[i]
+            x2, y2 = cur[i + 1]
+            # Keep endpoints tightly anchored
+            if i == 0:
+                nxt.append((0.25 * x1 + 0.75 * x2, 0.25 * y1 + 0.75 * y2))
+            elif i == len(cur) - 2:
+                nxt.append((0.75 * x1 + 0.25 * x2, 0.75 * y1 + 0.25 * y2))
+            else:
+                nxt.append((0.75 * x1 + 0.25 * x2, 0.75 * y1 + 0.25 * y2))
+                nxt.append((0.25 * x1 + 0.75 * x2, 0.25 * y1 + 0.75 * y2))
+        nxt.append(cur[-1])
+        cur = nxt
+    return cur
+
+def resample_polyline(pts, step_m=80.0):
+    if len(pts) < 2:
+        return pts
+    out = [pts[0]]
+    for i in range(len(pts) - 1):
+        x1, y1 = pts[i]
+        x2, y2 = pts[i + 1]
+        d = haversine_m(y1, x1, y2, x2)
+        if d <= step_m:
+            out.append((x2, y2))
+        else:
+            steps = max(2, int(round(d / step_m)))
+            for s in range(1, steps + 1):
+                f = s / steps
+                out.append((x1 + (x2 - x1) * f, y1 + (y2 - y1) * f))
+    return out
 
 ROUTE_FEED = {
     '1': 'gtfs', '2': 'gtfs', '3': 'gtfs', '4': 'gtfs', '5': 'gtfs', '6': 'gtfs', '6X': 'gtfs',
@@ -77,6 +126,20 @@ ROUTE_TRUNK = {
     'SI': 'SI',
 }
 
+TRUNK_COLOR = {
+    '123': '#D82233',
+    'ACE': '#0062CF',
+    'BDFM': '#EB6800',
+    'NQRW': '#F6BC26',
+    '456': '#009952',
+    '7': '#9A38A1',
+    'G': '#799534',
+    'JZ': '#8E5C33',
+    'L': '#7C858C',
+    'S': '#7C858C',
+    'SI': '#08179C',
+}
+
 TRUNK_ORDER = {
     '123': 0, 'ACE': 1, 'BDFM': 2, 'NQRW': 3, '456': 4,
     '7': 5, 'G': 6, 'JZ': 7, 'L': 8, 'S': 9, 'SI': 10,
@@ -89,7 +152,6 @@ ROUTE_ORDER = [
 ]
 ROUTE_RANK = {r: i for i, r in enumerate(ROUTE_ORDER)}
 
-# Clean human-friendly names for multi-name official MTA transfer complexes
 COMPLEX_NAME_OVERRIDES = {
     frozenset(['127', '725', '902', 'A27', 'R16']): 'Times Sq-42 St / Port Authority',
     frozenset(['132', 'D19', 'L02']): '14 St / 6 Av',
@@ -147,19 +209,15 @@ with open(f'{GTFS_DIR}/stops.txt') as f:
 
 # 3. Load trips
 trip_info = {}
-route_shapes = collections.defaultdict(collections.Counter)
 with open(f'{GTFS_DIR}/trips.txt') as f:
     for r in csv.DictReader(f):
-        tid = r['trip_id']
-        rid = r['route_id']
-        trip_info[tid] = (rid, r['direction_id'], r['trip_headsign'], r['shape_id'])
-        if r['shape_id']:
-            route_shapes[rid][r['shape_id']] += 1
+        trip_info[r['trip_id']] = (r['route_id'], r['direction_id'], r['trip_headsign'], r['shape_id'])
 
-# 4. Scan stop_times to gather stop->routes, headsigns, and consecutive stop pairs -> shape_id
+# 4. Scan stop_times for routes per stop, headsigns, and directed stop pairs
 stop_routes = collections.defaultdict(set)
 stop_dir_heads = collections.defaultdict(lambda: {'N': collections.Counter(), 'S': collections.Counter()})
-pair_shapes = collections.defaultdict(collections.Counter)  # (u, v) -> Counter(shape_id)
+pair_shapes = collections.defaultdict(collections.Counter)   # (u, v) -> Counter(shape_id)
+pair_routes = collections.defaultdict(collections.Counter)   # (u, v) undirected -> Counter(route_id)
 
 trip_stops = collections.defaultdict(list)
 with open(f'{GTFS_DIR}/stop_times.txt') as f:
@@ -167,7 +225,7 @@ with open(f'{GTFS_DIR}/stop_times.txt') as f:
         tid = r['trip_id']
         if tid not in trip_info:
             continue
-        rid, dir_id, headsign, shape_id = trip_info[tid]
+        rid, _, headsign, _ = trip_info[tid]
         sid = r['stop_id']
         parent_id = all_stops[sid]['parent'] if sid in all_stops and all_stops[sid]['parent'] else sid
         if parent_id in parents:
@@ -178,21 +236,27 @@ with open(f'{GTFS_DIR}/stop_times.txt') as f:
                 stop_dir_heads[parent_id]['S'][headsign] += 1
             trip_stops[tid].append((int(r['stop_sequence']), parent_id))
 
+# Normalize express variants to base route for track graph membership
+def base_route(rid):
+    if rid in ('6X', '7X', 'FX'):
+        return rid[0]
+    return rid
+
 for tid, seq_list in trip_stops.items():
     rid, _, _, shape_id = trip_info[tid]
     if not shape_id:
         continue
+    brid = base_route(rid)
     seq_list.sort(key=lambda x: x[0])
     for i in range(len(seq_list) - 1):
         u = seq_list[i][1]
         v = seq_list[i + 1][1]
         if u != v:
             pair_shapes[(u, v)][shape_id] += 1
+            ekey = (u, v) if u < v else (v, u)
+            pair_routes[ekey][brid] += 1
 
-# 5. Merge official MTA transfer complexes from transfers.txt
-# Merge all connected stops in transfers.txt whose transfer edge is <= 340m
-# (combines 14 St/8 Av, 14 St/6 Av, Times Sq/Port Authority, Chambers/WTC, Bleecker/Bway-Laf, etc.
-# while keeping out-of-system street transfers like Lex/63 St <-> Lex/59 St at their own street coords)
+# 5. Merge official MTA transfer complexes
 transfer_adj = collections.defaultdict(set)
 merge_adj = collections.defaultdict(set)
 with open(f'{GTFS_DIR}/transfers.txt') as f:
@@ -285,8 +349,6 @@ for comp in groups:
     top_n = [h for h, _ in n_heads.most_common(2)]
     top_s = [h for h, _ in s_heads.most_common(2)]
 
-    # Cluster nearby platforms inside this complex (within 75m) so dots sit cleanly on tracks
-    # and draw Google-Maps-style white transfer connector bars between separated platforms (> 75m apart)
     plat_clusters = []
     for p in comp:
         placed = False
@@ -300,10 +362,7 @@ for comp in groups:
         if not placed:
             plat_clusters.append({'pids': [p], 'lat': parents[p]['lat'], 'lon': parents[p]['lon']})
 
-    platforms = [
-        {'lat': round(cl['lat'], 6), 'lon': round(cl['lon'], 6)}
-        for cl in plat_clusters
-    ]
+    platforms = [{'lat': round(cl['lat'], 6), 'lon': round(cl['lon'], 6)} for cl in plat_clusters]
 
     if len(platforms) >= 2:
         used = {0}
@@ -356,17 +415,11 @@ for s in stations:
                 linked.add(nb_st)
     s['transfers'] = sorted(linked)
 
-# 6. Load all needed shapes from shapes.txt
+# 6. Load needed shapes from shapes.txt
 needed_shapes = set()
-for rid, counter in route_shapes.items():
-    if rid in ('6X', '7X', 'FX'):
-        continue
-    for sid, _ in counter.most_common(6):
-        needed_shapes.add(sid)
-
 for (u, v), counter in pair_shapes.items():
-    top_sid = counter.most_common(1)[0][0]
-    needed_shapes.add(top_sid)
+    for sid, _ in counter.most_common(3):
+        needed_shapes.add(sid)
 
 shape_pts = collections.defaultdict(list)
 with open(f'{GTFS_DIR}/shapes.txt') as f:
@@ -380,7 +433,6 @@ for sid, pts_raw in shape_pts.items():
     pts_raw.sort(key=lambda x: x[0])
     shape_coords[sid] = [(lon, lat) for _, lon, lat in pts_raw]
 
-# 7. Extract curved stop-to-stop track segments for accurate train interpolation
 def project_point_onto_polyline(lon, lat, poly):
     best_d2 = float('inf')
     best = (0, 0.0, lon, lat)
@@ -393,10 +445,7 @@ def project_point_onto_polyline(lon, lat, poly):
         px = (lon - x1) * cos_lat
         py = lat - y1
         len2 = dx * dx + dy * dy
-        if len2 <= 1e-16:
-            t = 0.0
-        else:
-            t = max(0.0, min(1.0, (px * dx + py * dy) / len2))
+        t = 0.0 if len2 <= 1e-16 else max(0.0, min(1.0, (px * dx + py * dy) / len2))
         proj_x = x1 + t * (x2 - x1)
         proj_y = y1 + t * (y2 - y1)
         ex = (lon - proj_x) * cos_lat
@@ -428,19 +477,16 @@ def slice_polyline(poly, u_lon, u_lat, v_lon, v_lat):
     pts.append((v_lon, v_lat))
 
     straight = haversine_m(u_lat, u_lon, v_lat, v_lon)
-    total = 0.0
-    for k in range(len(pts) - 1):
-        total += haversine_m(pts[k][1], pts[k][0], pts[k + 1][1], pts[k + 1][0])
+    total = polyline_length_m(pts)
     if straight > 50 and total > max(straight * 3.2, straight + 900):
         return None
     return pts
 
-curved_segments = {}  # "u|v" (u < v) -> [[lon, lat], ...]
-canonical_pairs = set()
-for (u, v) in pair_shapes.keys():
-    canonical_pairs.add((u, v) if u < v else (v, u))
+# 7. Extract curved stop-to-stop geometry for EVERY canonical parent stop pair (u < v)
+edge_poly = {}  # (u, v) -> [(lon, lat), ...]
+curved_segments = {}  # "u|v" -> [[lon, lat], ...]
 
-for (u, v) in sorted(canonical_pairs):
+for (u, v) in sorted(pair_routes.keys()):
     cand_shapes = []
     if (u, v) in pair_shapes:
         cand_shapes.extend([s for s, _ in pair_shapes[(u, v)].most_common(3)])
@@ -458,66 +504,175 @@ for (u, v) in sorted(canonical_pairs):
             best_poly = sliced
             break
 
-    if best_poly:
-        simp = rdp(best_poly, eps=0.00008)
-        if len(simp) >= 3:
-            curved_segments[f'{u}|{v}'] = [[round(x, 5), round(y, 5)] for x, y in simp]
+    if not best_poly:
+        best_poly = [(u_rec['lon'], u_rec['lat']), (v_rec['lon'], v_rec['lat'])]
 
-# 8. Build Google-Maps-style Side-by-Side Offset Subway Track GeoJSON
-def resample_polyline(pts, step_m=90.0):
-    if len(pts) < 2:
-        return pts
-    out = [pts[0]]
-    for i in range(len(pts) - 1):
-        x1, y1 = pts[i]
-        x2, y2 = pts[i + 1]
-        d = haversine_m(y1, x1, y2, x2)
-        if d <= step_m:
-            out.append((x2, y2))
-        else:
-            steps = max(2, int(round(d / step_m)))
-            for s in range(1, steps + 1):
-                f = s / steps
-                out.append((x1 + (x2 - x1) * f, y1 + (y2 - y1) * f))
-    return out
+    simp = rdp(best_poly, eps=0.00008)
+    edge_poly[(u, v)] = simp
+    if len(simp) >= 3:
+        curved_segments[f'{u}|{v}'] = [[round(x, 5), round(y, 5)] for x, y in simp]
 
-selected_route_polylines = []
-seen_keys = set()
-for rid in ROUTE_ORDER:
-    if rid not in route_shapes or rid in ('6X', '7X', 'FX'):
+# 8. Build ONE Unified Deduplicated Graph per Color Trunk (keyed by merged station complex IDs)!
+#    Same-color routes (e.g., B/D/F/M, A/C/E, N/Q/R/W, 1/2/3, 4/5/6) are MERGED into ONE single
+#    track line wherever they share a corridor (including express skipping local stops, and M/F
+#    sharing Broadway-Lafayette -> 2 Av -> Delancey St-Essex St across F15/M18!), splitting ONLY
+#    where lines truly diverge!
+
+trunk_raw_edges = collections.defaultdict(dict)  # trunk -> {(su, sv): set(routes)}
+trunk_edge_poly = collections.defaultdict(dict)  # trunk -> {(su, sv): best_poly_oriented_su_to_sv}
+trunk_edge_votes = collections.defaultdict(int)  # (trunk, su, sv) -> max votes
+
+for (u, v), rcounter in pair_routes.items():
+    su = stop_to_station.get(u, u)
+    sv = stop_to_station.get(v, v)
+    if su == sv:
         continue
-    trunk = ROUTE_TRUNK[rid]
-    color = routes[rid]['color']
-    cands = [s for s, _ in route_shapes[rid].most_common(6)]
-    picked = 0
-    for sid in cands:
-        pts = shape_coords.get(sid)
-        if not pts or len(pts) < 2:
-            continue
-        simp = rdp(pts, eps=0.00014)
-        k1 = (rid, round(simp[0][0], 3), round(simp[0][1], 3), round(simp[-1][0], 3), round(simp[-1][1], 3))
-        k2 = (rid, round(simp[-1][0], 3), round(simp[-1][1], 3), round(simp[0][0], 3), round(simp[0][1], 3))
-        if k1 in seen_keys or k2 in seen_keys:
-            continue
-        seen_keys.add(k1)
-        selected_route_polylines.append((rid, trunk, color, sid, simp))
-        picked += 1
-        if picked >= 3:
-            break
+    sp = (su, sv) if su < sv else (sv, su)
+    # Orient edge_poly[(u, v)] to match (sp[0] -> sp[1])
+    raw_poly = edge_poly[(u, v)]
+    oriented_poly = raw_poly if su < sv else list(reversed(raw_poly))
 
+    for rid, cnt in rcounter.items():
+        if cnt < 4:
+            continue
+        trunk = ROUTE_TRUNK.get(rid)
+        if not trunk:
+            continue
+        trunk_raw_edges[trunk].setdefault(sp, set()).add(rid)
+        if cnt > trunk_edge_votes[(trunk, sp[0], sp[1])]:
+            trunk_edge_votes[(trunk, sp[0], sp[1])] = cnt
+            trunk_edge_poly[trunk][sp] = oriented_poly
+
+def dijkstra_excluding(adj, start, goal, forbidden_edge):
+    """Shortest path distance & edge list from start to goal excluding forbidden_edge."""
+    pq = [(0.0, start, [])]
+    best = {start: 0.0}
+    while pq:
+        d, u, path = heapq.heappop(pq)
+        if d > best.get(u, float('inf')):
+            continue
+        if u == goal:
+            return d, path
+        if len(path) >= 12:
+            continue
+        for v, w, ekey in adj[u]:
+            if ekey == forbidden_edge:
+                continue
+            nd = d + w
+            if nd < best.get(v, float('inf')):
+                best[v] = nd
+                heapq.heappush(pq, (nd, v, path + [ekey]))
+    return None, None
+
+trunk_clean_edges = {}  # trunk -> {(su, sv): set(routes)}
+
+for trunk, edges_dict in trunk_raw_edges.items():
+    edge_len = {ekey: polyline_length_m(trunk_edge_poly[trunk][ekey]) for ekey in edges_dict}
+
+    adj = collections.defaultdict(list)
+    for (u, v), w in edge_len.items():
+        adj[u].append((v, w, (u, v)))
+        adj[v].append((u, w, (u, v)))
+
+    kept = {k: set(v) for k, v in edges_dict.items()}
+
+    # Collapse express/bypass chords onto the underlying local path whenever a tight local path
+    # exists (<= 1.24x length, or <= +220m) — e.g. M's Bway-Laf -> Essex collapses onto Bway-Laf -> 2 Av -> Delancey/Essex!
+    for ekey in sorted(edges_dict.keys(), key=lambda e: edge_len[e], reverse=True):
+        u, v = ekey
+        direct_len = edge_len[ekey]
+        alt_len, alt_edges = dijkstra_excluding(adj, u, v, ekey)
+        if alt_len is not None and alt_edges:
+            if alt_len <= max(direct_len * 1.24, direct_len + 220.0):
+                rts = kept.pop(ekey, set())
+                for ae in alt_edges:
+                    if ae in kept:
+                        kept[ae] |= rts
+                adj[u] = [x for x in adj[u] if x[2] != ekey]
+                adj[v] = [x for x in adj[v] if x[2] != ekey]
+
+    trunk_clean_edges[trunk] = kept
+
+# 9. Chain contiguous degree-2 edges of each trunk into LONG continuous branches,
+#    then apply Chaikin smoothing so every curve is silky smooth!
+def build_trunk_chains(trunk, edges_dict):
+    adj = collections.defaultdict(list)
+    for (u, v) in edges_dict.keys():
+        adj[u].append(v)
+        adj[v].append(u)
+
+    visited_edges = set()
+    chains = []
+
+    start_nodes = [n for n, nbs in adj.items() if len(nbs) != 2]
+    all_nodes = start_nodes + [n for n in adj.keys() if n not in start_nodes]
+
+    for start in all_nodes:
+        for nb in adj[start]:
+            ekey = (start, nb) if start < nb else (nb, start)
+            if ekey in visited_edges:
+                continue
+
+            cur_rts = edges_dict[ekey]
+            chain_nodes = [start, nb]
+            visited_edges.add(ekey)
+
+            prev = start
+            curr = nb
+            while len(adj[curr]) == 2:
+                nbs = adj[curr]
+                nxt = nbs[0] if nbs[1] == prev else nbs[1]
+                nekey = (curr, nxt) if curr < nxt else (nxt, curr)
+                if nekey in visited_edges:
+                    break
+                if edges_dict[nekey] != cur_rts:
+                    break
+                visited_edges.add(nekey)
+                chain_nodes.append(nxt)
+                prev, curr = curr, nxt
+
+            stitched = []
+            for i in range(len(chain_nodes) - 1):
+                a, b = chain_nodes[i], chain_nodes[i + 1]
+                ek = (a, b) if a < b else (b, a)
+                seg = trunk_edge_poly[trunk][ek]
+                if a > b:
+                    seg = list(reversed(seg))
+                if not stitched:
+                    stitched.extend(seg)
+                else:
+                    # Smoothly bridge tiny platform offsets inside a complex if endpoints differ slightly
+                    if haversine_m(stitched[-1][1], stitched[-1][0], seg[0][1], seg[0][0]) < 25:
+                        stitched.extend(seg[1:])
+                    else:
+                        stitched.extend(seg)
+
+            clean_pts = rdp(stitched, eps=0.00013)
+            smooth_pts = chaikin_smooth(clean_pts, iterations=3)
+            chains.append((smooth_pts, sorted(cur_rts, key=lambda x: (ROUTE_RANK.get(x, 99), x))))
+
+    return chains
+
+trunk_chains = {}
+for trunk, edges_dict in trunk_clean_edges.items():
+    trunk_chains[trunk] = build_trunk_chains(trunk, edges_dict)
+
+# 10. Detect parallel overlapping DIFFERENT-color trunks and compute smooth side-by-side offsetSlots!
 CELL = 0.00065  # ~72m
 grid = collections.defaultdict(list)
-trunk_resampled = {}
-for rid, trunk, color, sid, simp in selected_route_polylines:
-    res = resample_polyline(simp, step_m=85.0)
-    trunk_resampled[(rid, sid)] = res
-    for i in range(len(res) - 1):
-        x1, y1 = res[i]
-        x2, y2 = res[i + 1]
-        mx, my = (x1 + x2) * 0.5, (y1 + y2) * 0.5
-        ang = bearing_deg(x1, y1, x2, y2) % 180.0
-        gx, gy = int(math.floor(mx / CELL)), int(math.floor(my / CELL))
-        grid[(gx, gy)].append((trunk, mx, my, ang))
+resampled_chains = []  # (trunk, routes_list, resampled_pts)
+
+for trunk in sorted(trunk_chains.keys(), key=lambda t: TRUNK_ORDER.get(t, 99)):
+    for smooth_pts, rts in trunk_chains[trunk]:
+        res = resample_polyline(smooth_pts, step_m=75.0)
+        resampled_chains.append((trunk, rts, res))
+        for i in range(len(res) - 1):
+            x1, y1 = res[i]
+            x2, y2 = res[i + 1]
+            mx, my = (x1 + x2) * 0.5, (y1 + y2) * 0.5
+            ang = bearing_deg(x1, y1, x2, y2) % 180.0
+            gx, gy = int(math.floor(mx / CELL)), int(math.floor(my / CELL))
+            grid[(gx, gy)].append((trunk, mx, my, ang))
 
 def find_parallel_trunks(mx, my, ang, self_trunk):
     gx, gy = int(math.floor(mx / CELL)), int(math.floor(my / CELL))
@@ -527,8 +682,8 @@ def find_parallel_trunks(mx, my, ang, self_trunk):
             for tr, ox, oy, oang in grid.get((gx + dx, gy + dy), ()):
                 if tr in found:
                     continue
-                if angle_diff_180(ang, oang) <= 32.0:
-                    if haversine_m(my, mx, oy, ox) <= 78.0:
+                if angle_diff_180(ang, oang) <= 30.0:
+                    if haversine_m(my, mx, oy, ox) <= 74.0:
                         found.add(tr)
     return tuple(sorted(found, key=lambda t: TRUNK_ORDER.get(t, 99)))
 
@@ -542,13 +697,13 @@ def canonical_dir_sign(pts):
     return 1 if dx >= 0 else -1
 
 features = []
-overlap_run_count = 0
+parallel_run_count = 0
 
-for rid, trunk, color, sid, _ in selected_route_polylines:
-    res = trunk_resampled[(rid, sid)]
+for trunk, rts, res in resampled_chains:
     n_segs = len(res) - 1
     if n_segs < 1:
         continue
+    color = TRUNK_COLOR[trunk]
 
     raw_sets = []
     for i in range(n_segs):
@@ -558,43 +713,86 @@ for rid, trunk, color, sid, _ in selected_route_polylines:
         ang = bearing_deg(x1, y1, x2, y2) % 180.0
         raw_sets.append(find_parallel_trunks(mx, my, ang, trunk))
 
-    # Smooth micro-segment trunk sets (3-neighbor majority)
-    smooth_sets = list(raw_sets)
-    for i in range(1, n_segs - 1):
-        if raw_sets[i - 1] == raw_sets[i + 1] and raw_sets[i] != raw_sets[i - 1]:
-            smooth_sets[i] = raw_sets[i - 1]
+    # Build initial runs
+    def to_runs(seq):
+        out_r = []
+        s = 0
+        for idx in range(1, len(seq)):
+            if seq[idx] != seq[s]:
+                out_r.append([s, idx, seq[s]])
+                s = idx
+        out_r.append([s, len(seq), seq[s]])
+        return out_r
 
-    runs = []
-    start = 0
-    for i in range(1, n_segs):
-        if smooth_sets[i] != smooth_sets[start]:
-            runs.append((start, i, smooth_sets[start]))
-            start = i
-    runs.append((start, n_segs, smooth_sets[start]))
+    # Absorb tiny micro-runs (< 3 segments = ~225m) into adjacent longer run to eliminate ugly jogs!
+    runs = to_runs(raw_sets)
+    changed = True
+    while changed and len(runs) > 1:
+        changed = False
+        for i in range(len(runs)):
+            run_len = runs[i][1] - runs[i][0]
+            if run_len < 3:
+                # Merge into longer neighbor (or if both neighbors match, merge all three)
+                left_len = (runs[i - 1][1] - runs[i - 1][0]) if i > 0 else -1
+                right_len = (runs[i + 1][1] - runs[i + 1][0]) if i < len(runs) - 1 else -1
+                if i > 0 and i < len(runs) - 1 and runs[i - 1][2] == runs[i + 1][2]:
+                    runs[i - 1][1] = runs[i + 1][1]
+                    del runs[i:i + 2]
+                    changed = True
+                    break
+                elif left_len >= right_len and i > 0:
+                    runs[i - 1][1] = runs[i][1]
+                    del runs[i]
+                    changed = True
+                    break
+                elif i < len(runs) - 1:
+                    runs[i + 1][0] = runs[i][0]
+                    del runs[i]
+                    changed = True
+                    break
 
+    # Compute offsetSlot for each run
+    run_slots = []
     for s_idx, e_idx, active_trunks in runs:
+        k = len(active_trunks)
+        rank = active_trunks.index(trunk)
+        slot = round(rank - (k - 1) / 2.0, 2)
+        run_slots.append([s_idx, e_idx, k, slot])
+
+    # Insert smooth 1-segment midpoint taper wherever offsetSlot jumps between adjacent runs
+    # so strokes overlap seamlessly (< 1/3 line width per step) with zero visible notch!
+    final_segments = []  # (s_idx, e_idx, k, slot)
+    for idx, (s_idx, e_idx, k, slot) in enumerate(run_slots):
+        cur_s = s_idx
+        cur_e = e_idx
+        if idx > 0:
+            prev_slot = run_slots[idx - 1][3]
+            if abs(slot - prev_slot) >= 0.4 and (cur_e - cur_s) >= 2:
+                mid_slot = round((prev_slot + slot) * 0.5, 2)
+                final_segments.append((cur_s, cur_s + 1, max(k, run_slots[idx - 1][2]), mid_slot))
+                cur_s += 1
+        final_segments.append((cur_s, cur_e, k, slot))
+
+    for s_idx, e_idx, k, slot in final_segments:
         run_pts = res[s_idx:e_idx + 1]
         if len(run_pts) < 2:
             continue
 
-        k = len(active_trunks)
-        rank = active_trunks.index(trunk)
-        slot = rank - (k - 1) / 2.0
-
-        if k > 1:
-            overlap_run_count += 1
+        if k > 1 or slot != 0.0:
+            parallel_run_count += 1
             if canonical_dir_sign(run_pts) < 0:
                 run_pts = list(reversed(run_pts))
 
-        simp_run = rdp(run_pts, eps=0.00010)
+        # Final smooth simplification so every track ribbon is buttery smooth and lightweight
+        simp_run = rdp(run_pts, eps=0.000045)
         features.append({
             'type': 'Feature',
             'properties': {
-                'routeId': rid,
                 'trunk': trunk,
+                'routes': rts,
+                'routeId': rts[0],
                 'color': color,
-                'offsetSlot': round(slot, 2),
-                'shapeId': sid,
+                'offsetSlot': slot,
             },
             'geometry': {
                 'type': 'LineString',
@@ -635,9 +833,10 @@ with open(OUT_PATH, 'w') as f:
 
 size_kb = os.path.getsize(OUT_PATH) / 1024.0
 print(f"Generated {OUT_PATH}: {size_kb:.1f} KB")
-print(f"Stations: {len(stations)}, Parent stops: {len(parent_stops_out)}, Transfer connector bars: {len(transfer_connectors)}")
-print(f"Curved stop-to-stop segments: {len(curved_segments)}, Track features: {len(features)} (parallel offset runs: {overlap_run_count})")
-for q in ['14 St / 8 Av', '14 St / 6 Av', 'Times Sq-42 St / Port Authority', 'Chambers St / WTC / Park Pl', 'Broadway-Lafayette / Bleecker St']:
-    for s in stations:
-        if s['name'] == q:
-            print(f"  complex: {s['id']} | {s['name']} | routes={s['routes']} | platforms={len(s['platforms'])}")
+print(f"Stations: {len(stations)}, Curved segments: {len(curved_segments)}")
+print(f"Unified trunk track features: {len(features)} (parallel offset runs: {parallel_run_count})")
+print("\nBDFM edges around West 4th / Bway-Laf / Grand / 2 Av / Delancey:")
+watch = {'A32', '637', 'D22', 'F14', 'F15', 'F16', '132'}
+for (u, v), rts in sorted(trunk_clean_edges['BDFM'].items()):
+    if u in watch or v in watch:
+        print(f"  {u} ({station_by_id[u]['name']}) <-> {v} ({station_by_id[v]['name']}) : {sorted(rts)}")
