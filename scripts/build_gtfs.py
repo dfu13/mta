@@ -158,9 +158,9 @@ TRUNK_COLOR = {
 }
 
 TRUNK_ORDER = {
-    '123': 0, 'ACE': 1, 'BDFM': 2,
-    'PATH_BLU': 3, 'PATH_YEL': 4, 'PATH_RED': 5, 'PATH_GRN': 6,
-    'NQRW': 7, '456': 8, '7': 9, 'G': 10, 'JZ': 11, 'L': 12, 'S': 13, 'SI': 14,
+    '123': 0, '456': 1, 'ACE': 2, 'BDFM': 3,
+    'PATH_BLU': 4, 'PATH_YEL': 5, 'PATH_RED': 6, 'PATH_GRN': 7,
+    'NQRW': 8, '7': 9, 'G': 10, 'JZ': 11, 'L': 12, 'S': 13, 'SI': 14,
 }
 
 ROUTE_ORDER = [
@@ -840,149 +840,11 @@ trunk_chains = {}
 for trunk, edges_dict in trunk_clean_edges.items():
     trunk_chains[trunk] = build_trunk_chains(trunk, edges_dict)
 
-# 10. Detect parallel overlapping DIFFERENT-color trunks and compute smooth side-by-side offsetSlots!
-CELL = 0.00065  # ~72m
-grid = collections.defaultdict(list)
-resampled_chains = []  # (trunk, routes_list, resampled_pts)
+# 10. Detect parallel overlapping DIFFERENT-color trunks, align chain orientations globally,
+#     smooth remaining faceted bends, and compute collision-free side-by-side offsetSlots!
+from offset_tracks import build_offset_features  # noqa: E402
 
-for trunk in sorted(trunk_chains.keys(), key=lambda t: TRUNK_ORDER.get(t, 99)):
-    for smooth_pts, rts in trunk_chains[trunk]:
-        res = resample_polyline(smooth_pts, step_m=75.0)
-        resampled_chains.append((trunk, rts, res))
-        for i in range(len(res) - 1):
-            x1, y1 = res[i]
-            x2, y2 = res[i + 1]
-            mx, my = (x1 + x2) * 0.5, (y1 + y2) * 0.5
-            ang = bearing_deg(x1, y1, x2, y2) % 180.0
-            gx, gy = int(math.floor(mx / CELL)), int(math.floor(my / CELL))
-            grid[(gx, gy)].append((trunk, mx, my, ang))
-
-def find_parallel_trunks(mx, my, ang, self_trunk):
-    gx, gy = int(math.floor(mx / CELL)), int(math.floor(my / CELL))
-    found = {self_trunk}
-    for dx in (-1, 0, 1):
-        for dy in (-1, 0, 1):
-            for tr, ox, oy, oang in grid.get((gx + dx, gy + dy), ()):
-                if tr in found:
-                    continue
-                if angle_diff_180(ang, oang) <= 30.0:
-                    if haversine_m(my, mx, oy, ox) <= 74.0:
-                        found.add(tr)
-    return tuple(sorted(found, key=lambda t: TRUNK_ORDER.get(t, 99)))
-
-def canonical_dir_sign(pts):
-    x1, y1 = pts[0]
-    x2, y2 = pts[-1]
-    dx = (x2 - x1) * math.cos(math.radians((y1 + y2) * 0.5))
-    dy = y2 - y1
-    if abs(dy) >= abs(dx) * 0.65:
-        return 1 if dy >= 0 else -1
-    return 1 if dx >= 0 else -1
-
-features = []
-parallel_run_count = 0
-
-for trunk, rts, res in resampled_chains:
-    n_segs = len(res) - 1
-    if n_segs < 1:
-        continue
-    color = TRUNK_COLOR[trunk]
-
-    raw_sets = []
-    for i in range(n_segs):
-        x1, y1 = res[i]
-        x2, y2 = res[i + 1]
-        mx, my = (x1 + x2) * 0.5, (y1 + y2) * 0.5
-        ang = bearing_deg(x1, y1, x2, y2) % 180.0
-        raw_sets.append(find_parallel_trunks(mx, my, ang, trunk))
-
-    # Build initial runs
-    def to_runs(seq):
-        out_r = []
-        s = 0
-        for idx in range(1, len(seq)):
-            if seq[idx] != seq[s]:
-                out_r.append([s, idx, seq[s]])
-                s = idx
-        out_r.append([s, len(seq), seq[s]])
-        return out_r
-
-    # Absorb tiny micro-runs (< 3 segments = ~225m) into adjacent longer run to eliminate ugly jogs!
-    runs = to_runs(raw_sets)
-    changed = True
-    while changed and len(runs) > 1:
-        changed = False
-        for i in range(len(runs)):
-            run_len = runs[i][1] - runs[i][0]
-            if run_len < 3:
-                # Merge into longer neighbor (or if both neighbors match, merge all three)
-                left_len = (runs[i - 1][1] - runs[i - 1][0]) if i > 0 else -1
-                right_len = (runs[i + 1][1] - runs[i + 1][0]) if i < len(runs) - 1 else -1
-                if i > 0 and i < len(runs) - 1 and runs[i - 1][2] == runs[i + 1][2]:
-                    runs[i - 1][1] = runs[i + 1][1]
-                    del runs[i:i + 2]
-                    changed = True
-                    break
-                elif left_len >= right_len and i > 0:
-                    runs[i - 1][1] = runs[i][1]
-                    del runs[i]
-                    changed = True
-                    break
-                elif i < len(runs) - 1:
-                    runs[i + 1][0] = runs[i][0]
-                    del runs[i]
-                    changed = True
-                    break
-
-    # Compute offsetSlot for each run
-    run_slots = []
-    for s_idx, e_idx, active_trunks in runs:
-        k = len(active_trunks)
-        rank = active_trunks.index(trunk)
-        slot = round(rank - (k - 1) / 2.0, 2)
-        run_slots.append([s_idx, e_idx, k, slot])
-
-    # Insert smooth 1-segment midpoint taper wherever offsetSlot jumps between adjacent runs
-    # so strokes overlap seamlessly (< 1/3 line width per step) with zero visible notch!
-    final_segments = []  # (s_idx, e_idx, k, slot)
-    for idx, (s_idx, e_idx, k, slot) in enumerate(run_slots):
-        cur_s = s_idx
-        cur_e = e_idx
-        if idx > 0:
-            prev_slot = run_slots[idx - 1][3]
-            if abs(slot - prev_slot) >= 0.4 and (cur_e - cur_s) >= 2:
-                mid_slot = round((prev_slot + slot) * 0.5, 2)
-                final_segments.append((cur_s, cur_s + 1, max(k, run_slots[idx - 1][2]), mid_slot))
-                cur_s += 1
-        final_segments.append((cur_s, cur_e, k, slot))
-
-    for s_idx, e_idx, k, slot in final_segments:
-        run_pts = res[s_idx:e_idx + 1]
-        if len(run_pts) < 2:
-            continue
-
-        if k > 1 or slot != 0.0:
-            parallel_run_count += 1
-            if canonical_dir_sign(run_pts) < 0:
-                run_pts = list(reversed(run_pts))
-
-        # High-resolution final simplification (~2.5m accuracy)
-        simp_run = rdp(run_pts, eps=0.000022)
-        features.append({
-            'type': 'Feature',
-            'properties': {
-                'trunk': trunk,
-                'system': 'PATH' if trunk.startswith('PATH') else 'MTA',
-                'routes': rts,
-                'routeId': rts[0],
-                'color': color,
-                'offsetSlot': slot,
-            },
-            'geometry': {
-                'type': 'LineString',
-                'coordinates': [[round(x, 5), round(y, 5)] for x, y in simp_run],
-            },
-        })
+features, parallel_run_count, _offset_stats = build_offset_features(trunk_chains, smooth_bends=True)
 
 parent_stops_out = {
     pid: {

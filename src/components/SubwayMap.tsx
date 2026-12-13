@@ -275,7 +275,11 @@ export function SubwayMap({
         type: 'line',
         source: 'subway-lines',
         filter: ['!=', ['get', 'system'], 'PATH'],
-        layout: { 'line-join': 'round', 'line-cap': 'round' },
+        layout: {
+          'line-join': 'round',
+          'line-cap': 'round',
+          'line-sort-key': ['case', ['==', ['get', 'matchesFilter'], 1], 1, 0],
+        },
         paint: {
           'line-color': ['get', 'color'],
           'line-width': ['interpolate', ['linear'], ['zoom'], 10, 2.1, 13, 3.3, 16, 4.6],
@@ -305,7 +309,11 @@ export function SubwayMap({
         type: 'line',
         source: 'subway-lines',
         filter: ['==', ['get', 'system'], 'PATH'],
-        layout: { 'line-join': 'round', 'line-cap': 'butt' },
+        layout: {
+          'line-join': 'round',
+          'line-cap': 'butt',
+          'line-sort-key': ['case', ['==', ['get', 'matchesFilter'], 1], 1, 0],
+        },
         paint: {
           'line-color': ['get', 'color'],
           'line-width': ['interpolate', ['linear'], ['zoom'], 10, 2.4, 13, 3.6, 16, 5.0],
