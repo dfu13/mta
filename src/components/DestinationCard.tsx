@@ -19,12 +19,13 @@ interface DestinationCardProps {
 }
 
 function formatTransferSummary(itin: DestinationItinerary, compact = false): string {
+  const durText = `${itin.hasEstimatedLeg ? '~' : ''}${itin.totalMinutes} min`;
   if (itin.legs.length === 1) {
     const leg = itin.legs[0];
     const stopsText = leg.stopCount === 1 ? '1 stop' : `${leg.stopCount} stops`;
     return compact
       ? `Direct · ${stopsText}`
-      : `Direct · ${itin.totalMinutes} min · ${stopsText}`;
+      : `Direct · ${durText} · ${stopsText}`;
   }
   if (itin.legs.length === 2) {
     const [leg1, leg2] = itin.legs;
@@ -35,10 +36,10 @@ function formatTransferSummary(itin: DestinationItinerary, compact = false): str
     const dirHint = leg1.routeId === leg2.routeId ? ` (to ${leg2.headsign})` : '';
     return compact
       ? `via ${xferLabel}${dirHint}`
-      : `Transfer at ${xferLabel}${dirHint} · ${itin.totalMinutes} min`;
+      : `Transfer at ${xferLabel}${dirHint} · ${durText}`;
   }
   const names = itin.legs.slice(0, -1).map((l) => l.toStationName);
-  return compact ? `via ${names.join(', ')}` : `Via ${names.join(', ')} · ${itin.totalMinutes} min`;
+  return compact ? `via ${names.join(', ')}` : `Via ${names.join(', ')} · ${durText}`;
 }
 
 export function DestinationCard({
@@ -215,7 +216,16 @@ export function DestinationCard({
                   <div className={`dest-itin-eta ${eta.imminent ? 'imminent' : ''}`}>
                     {eta.text}
                   </div>
-                  <div className="dest-itin-arr">arr {formatClockTime(opt.arriveTime)}</div>
+                  <div
+                    className="dest-itin-arr"
+                    title={
+                      opt.hasEstimatedLeg
+                        ? 'Connecting PATH arrival estimated from current headway'
+                        : undefined
+                    }
+                  >
+                    {opt.hasEstimatedLeg ? '~arr' : 'arr'} {formatClockTime(opt.arriveTime)}
+                  </div>
                 </div>
               </div>
             );

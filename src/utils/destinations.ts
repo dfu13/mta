@@ -253,7 +253,7 @@ export function formatNextActiveLabel(schedule: DestinationSchedule, nowMs: numb
 
 const MIN_IN_STATION_TRANSFER_SEC = 120; // 2 min within a station complex
 const MIN_OUT_OF_SYSTEM_TRANSFER_SEC = 300; // 5 min for out-of-system transfer (e.g. PATH <-> MTA)
-const MAX_TRANSFER_WAIT_SEC = 1800; // 30 min max wait (covers late-night headways)
+const MAX_TRANSFER_WAIT_SEC = 2400; // 40 min max wait (covers late-night MTA and PATH headways)
 const MAX_ORIGIN_CANDIDATES = 48;
 const DIRECT_PREFER_HORIZON_SEC = 1500; // 25 min: if a direct train leaves soon, prefer it
 export const NEARBY_WALK_MAX_MINUTES = 10;
@@ -311,6 +311,7 @@ export interface RouteLeg {
   departTime: number;
   arriveTime: number;
   stopCount: number;
+  estimated?: boolean;
 }
 
 export interface DestinationItinerary {
@@ -320,6 +321,7 @@ export interface DestinationItinerary {
   departTime: number;
   arriveTime: number;
   totalMinutes: number;
+  hasEstimatedLeg?: boolean;
 }
 
 export interface DestinationOption extends DestinationItinerary {
@@ -372,6 +374,7 @@ function makeLeg(
     departTime: from.depTime,
     arriveTime: to.arrTime,
     stopCount: toIdx - fromIdx,
+    ...(trip.estimated ? { estimated: true } : {}),
   };
 }
 
@@ -382,6 +385,7 @@ function makeItinerary(
 ): DestinationItinerary {
   const departTime = legs[0].departTime;
   const arriveTime = legs[legs.length - 1].arriveTime;
+  const hasEstimatedLeg = legs.some((l) => l.estimated);
   return {
     legs,
     transferStationIds,
@@ -389,6 +393,7 @@ function makeItinerary(
     departTime,
     arriveTime,
     totalMinutes: Math.max(1, Math.round((arriveTime - departTime) / 60)),
+    ...(hasEstimatedLeg ? { hasEstimatedLeg: true } : {}),
   };
 }
 
@@ -397,7 +402,8 @@ function findDirectItineraries(
   destId: string,
   index: LiveTripIndex,
   stationById: Map<string, Station>,
-  minDepartSec: number
+  minDepartSec: number,
+  includeEstimated = false
 ): DestinationItinerary[] {
   const refs = index.byStation.get(originId);
   if (!refs) return [];
@@ -407,7 +413,9 @@ function findDirectItineraries(
   for (const ref of refs) {
     if (ref.depTime < minDepartSec) continue;
     const trip = index.trips[ref.tripIdx];
-    if (seenTrips.has(trip.tripId)) continue;
+    // Keep displayed boarding countdowns strictly live; estimated trips are only for
+    // downstream connections (or shadow pruning of silly detour transfers).
+    if ((!includeEstimated && trip.estimated) || seenTrips.has(trip.tripId)) continue;
     for (let k = ref.stopIdx + 1; k < trip.stops.length; k++) {
       if (trip.stops[k].stationId === destId) {
         if (trip.stops[k].arrTime >= ref.depTime) {
@@ -428,6 +436,7 @@ interface DestReachEntry {
   destStopIdx: number;
   depTime: number;
   destArrTime: number;
+  estimated: boolean;
 }
 
 function buildDestReachMap(
@@ -442,6 +451,7 @@ function buildDestReachMap(
   for (const dRef of destRefs) {
     if (dRef.arrTime < nowSec) continue;
     const trip = index.trips[dRef.tripIdx];
+    const estimated = Boolean(trip.estimated);
     for (let s = 0; s < dRef.stopIdx; s++) {
       const st = trip.stops[s];
       if (st.depTime < nowSec - 15) continue;
@@ -456,6 +466,7 @@ function buildDestReachMap(
         destStopIdx: dRef.stopIdx,
         depTime: st.depTime,
         destArrTime: dRef.arrTime,
+        estimated,
       });
     }
   }
@@ -478,7 +489,11 @@ function findBestConnectingLeg(
     if (e.depTime < minBoard) continue;
     if (e.depTime > maxBoard) break;
     if (e.tripIdx === excludeTripIdx || e.tripIdx === excludeTripIdx2) continue;
-    if (!best || e.destArrTime < best.destArrTime) {
+    if (
+      !best ||
+      e.destArrTime < best.destArrTime ||
+      (e.destArrTime === best.destArrTime && !e.estimated && best.estimated)
+    ) {
       best = e;
     }
     // Once we have a candidate and departures are already past its arrival, stop scanning
@@ -553,7 +568,7 @@ export function findItineraries(
   // 2. 1-transfer live trips (using backward reach map from destination)
   const destReach = options?.destReach ?? buildDestReachMap(destId, index, nowSec);
   const originRefs = (index.byStation.get(originId) ?? [])
-    .filter((r) => r.depTime >= minDepartSec)
+    .filter((r) => r.depTime >= minDepartSec && !index.trips[r.tripIdx].estimated)
     .slice(0, MAX_ORIGIN_CANDIDATES);
 
   const oneTransfer: DestinationItinerary[] = [];
@@ -697,7 +712,8 @@ export function findItineraries(
 
 function mergeAndRankOptions(
   raw: DestinationOption[],
-  maxResults = MAX_MULTI_ORIGIN_OPTIONS
+  maxResults = MAX_MULTI_ORIGIN_OPTIONS,
+  shadowDirects: DestinationOption[] = []
 ): DestinationOption[] {
   // 1. Same boarding train seen at multiple nearby stations: keep the closest walk
   const byFirstTrip = new Map<string, DestinationOption>();
@@ -743,7 +759,7 @@ function mergeAndRankOptions(
   const deduped = [...directOpts, ...byLastTransferTrip.values()];
 
   // 3. Drop options strictly dominated in transfers, walk time, leave-by time, and arrival time
-  const kept = deduped.filter((b, bi) => {
+  let kept = deduped.filter((b, bi) => {
     const bLeave = b.departTime - b.walkMinutes * 60;
     for (let ai = 0; ai < deduped.length; ai++) {
       if (ai === bi) continue;
@@ -753,7 +769,8 @@ function mergeAndRankOptions(
         a.legs.length <= b.legs.length &&
         a.walkMinutes <= b.walkMinutes &&
         aLeave >= bLeave &&
-        a.arriveTime <= b.arriveTime;
+        a.arriveTime <= b.arriveTime &&
+        (!a.hasEstimatedLeg || Boolean(b.hasEstimatedLeg));
       const strictlyBetter =
         a.legs.length < b.legs.length ||
         a.walkMinutes < b.walkMinutes ||
@@ -765,6 +782,28 @@ function mergeAndRankOptions(
     return true;
   });
 
+  // 3b. Drop transfer detours beaten by an upcoming (undisplayed) estimated direct train
+  //     from a nearby station whose live feed horizon already ended (e.g. PATH WTC).
+  if (shadowDirects.length > 0) {
+    const afterShadow = kept.filter((b) => {
+      if (b.legs.length === 1) return true;
+      const bLeave = b.departTime - b.walkMinutes * 60;
+      for (const s of shadowDirects) {
+        const sLeave = s.departTime - s.walkMinutes * 60;
+        const arrMargin = b.hasEstimatedLeg ? 0 : 300;
+        if (
+          s.walkMinutes <= b.walkMinutes &&
+          sLeave >= bLeave &&
+          s.arriveTime + arrMargin <= b.arriveTime
+        ) {
+          return false;
+        }
+      }
+      return true;
+    });
+    if (afterShadow.length > 0) kept = afterShadow;
+  }
+
   // 4. Sort soonest arrival first, preferring fewer transfers and shorter walks on ties
   kept.sort((a, b) => {
     if (a.arriveTime !== b.arriveTime) return a.arriveTime - b.arriveTime;
@@ -774,6 +813,26 @@ function mergeAndRankOptions(
   });
 
   return kept.slice(0, maxResults);
+}
+
+function isBacktrackTransfer(
+  itin: DestinationItinerary,
+  originDist: number,
+  distanceByStation: Map<string, number>
+): boolean {
+  if (itin.legs.length <= 1) return false;
+  for (let i = 0; i < itin.legs.length; i++) {
+    const leg = itin.legs[i];
+    if (i > 0) {
+      const d = distanceByStation.get(leg.fromStationId);
+      if (d !== undefined && d < originDist - 1e-4) return true;
+    }
+    if (i < itin.legs.length - 1) {
+      const d = distanceByStation.get(leg.toStationId);
+      if (d !== undefined && d < originDist - 1e-4) return true;
+    }
+  }
+  return false;
 }
 
 function makeStationOptions(
@@ -838,15 +897,30 @@ export function computeDestinationRoute(
 
   const destReach = buildDestReachMap(destStation.id, index, nowSec);
   const rawOptions: DestinationOption[] = [];
+  const shadowDirects: DestinationOption[] = [];
 
   for (const { station, dist } of nearbyCandidates) {
+    const minDep = minDepartForWalk(dist, nowSec);
     const itins = findItineraries(station.id, destStation.id, index, stationById, nowSec, 8, {
-      minDepartSec: minDepartForWalk(dist, nowSec),
+      minDepartSec: minDep,
       destReach,
       allowTwoTransfer: false,
-    });
+    }).filter((it) => !isBacktrackTransfer(it, dist, distanceByStation));
     if (itins.length > 0) {
       rawOptions.push(...makeStationOptions(station, dist, itins));
+      if (itins.some((it) => it.legs.length === 1)) {
+        const estDirect = findDirectItineraries(
+          station.id,
+          destStation.id,
+          index,
+          stationById,
+          minDep,
+          true
+        ).filter((it) => it.hasEstimatedLeg);
+        if (estDirect.length > 0) {
+          shadowDirects.push(...makeStationOptions(station, dist, estDirect));
+        }
+      }
     }
   }
 
@@ -857,7 +931,7 @@ export function computeDestinationRoute(
         minDepartSec: minDepartForWalk(dist, nowSec),
         destReach,
         allowTwoTransfer: true,
-      });
+      }).filter((it) => !isBacktrackTransfer(it, dist, distanceByStation));
       if (itins.length > 0) {
         rawOptions.push(...makeStationOptions(station, dist, itins));
       }
@@ -871,7 +945,7 @@ export function computeDestinationRoute(
       closestDistanceMiles: closestDist,
       isFallbackOrigin: false,
       destStation,
-      options: mergeAndRankOptions(rawOptions),
+      options: mergeAndRankOptions(rawOptions, MAX_MULTI_ORIGIN_OPTIONS, shadowDirects),
     };
   }
 

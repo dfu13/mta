@@ -6,9 +6,33 @@ import type {
   StaticSubwayData,
   TrainStatus,
 } from '../types';
+import { getNycDayAndMinutes } from '../utils/destinations';
 import { computeGeoBearing, sampleTrackBetweenStops } from '../utils/transit';
 
 const PATH_PROXY_URL = 'https://path-proxy.dfu-lfhs.workers.dev/';
+const PATH_PROJECTION_HORIZON_SEC = 7200; // match MTA trip horizon (2 hours)
+const MIN_PROJECTED_HEADWAY_SEC = 300; // 5 min floor
+const MAX_PROJECTED_HEADWAY_SEC = 2400; // 40 min ceiling (overnight PATH)
+
+function median(values: number[]): number {
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1
+    ? sorted[mid]
+    : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+function defaultPathHeadwaySec(nowMs: number): number {
+  const { day, minutes } = getNycDayAndMinutes(nowMs);
+  if (minutes < 6 * 60 || minutes >= 23 * 60 + 30) return 2400; // 40 min late night
+  if (day >= 1 && day <= 5) {
+    const isPeak =
+      (minutes >= 6 * 60 + 30 && minutes < 9 * 60 + 30) ||
+      (minutes >= 16 * 60 && minutes < 19 * 60);
+    return isPeak ? 480 : 900; // 8 min peak, 15 min off-peak
+  }
+  return 1200; // 20 min weekend daytime
+}
 
 interface RidePathMessage {
   target: string;
@@ -365,6 +389,17 @@ export async function fetchLivePathData(staticData: StaticSubwayData): Promise<P
       }
     >();
 
+    interface CorridorProjectionStat {
+      cIdx: number;
+      corridor: PathCorridorSpec;
+      routeId: string;
+      headSign: string;
+      latestOriginDep: number;
+      headwaySec: number | null;
+    }
+    const activeCorridors: CorridorProjectionStat[] = [];
+    const routeHeadways = new Map<string, number>();
+
     for (let cIdx = 0; cIdx < PATH_CORRIDORS.length; cIdx++) {
       const corridor = PATH_CORRIDORS[cIdx];
       // Precompute remaining travel time from each stop index to the terminal
@@ -372,18 +407,27 @@ export async function fetchLivePathData(staticData: StaticSubwayData): Promise<P
       for (let i = corridor.stops.length - 2; i >= 0; i--) {
         remToEnd[i] = remToEnd[i + 1] + corridor.durations[i];
       }
+      const totalDur = remToEnd[0];
+
+      let originLatest: { dep: number; routeId: string; headSign: string } | null = null;
+      let impliedLatest: { dep: number; routeId: string; headSign: string } | null = null;
+      const stationGaps: number[] = [];
 
       for (let i = 0; i < corridor.stops.length; i++) {
         const code = corridor.stops[i];
-        const msgs = (byStationCode.get(code) ?? []).filter((m) => {
-          if (m.dir !== corridor.dir || m.target !== corridor.target) return false;
-          if (!corridor.routeIds.includes(m.routeId)) return false;
-          if (corridor.viaHoboken === true && !m.viaHoboken) return false;
-          if (corridor.viaHoboken === false && m.viaHoboken) return false;
-          return true;
-        });
+        const msgs = (byStationCode.get(code) ?? [])
+          .filter((m) => {
+            if (m.dir !== corridor.dir || m.target !== corridor.target) return false;
+            if (!corridor.routeIds.includes(m.routeId)) return false;
+            if (corridor.viaHoboken === true && !m.viaHoboken) return false;
+            if (corridor.viaHoboken === false && m.viaHoboken) return false;
+            return true;
+          })
+          .sort((a, b) => a.arrTime - b.arrTime);
 
-        for (const m of msgs) {
+        const elapsedFromOrigin = totalDur - remToEnd[i];
+        for (let j = 0; j < msgs.length; j++) {
+          const m = msgs[j];
           const estTerminalArr = m.arrTime + remToEnd[i];
           const bucketKey = `${cIdx}-${m.routeId}-${Math.round(estTerminalArr / 120)}`;
           let bucket = tripBuckets.get(bucketKey);
@@ -402,7 +446,45 @@ export async function fetchLivePathData(staticData: StaticSubwayData): Promise<P
           if (prevObs === undefined || m.arrTime < prevObs) {
             bucket.observedTimes.set(i, m.arrTime);
           }
+
+          if (i === 0 && (!originLatest || m.arrTime > originLatest.dep)) {
+            originLatest = { dep: m.arrTime, routeId: m.routeId, headSign: m.headSign };
+          }
+          const impliedDep = m.arrTime - elapsedFromOrigin;
+          if (!impliedLatest || impliedDep > impliedLatest.dep) {
+            impliedLatest = { dep: impliedDep, routeId: m.routeId, headSign: m.headSign };
+          }
+
+          if (j > 0) {
+            const prev = msgs[j - 1];
+            const gap = m.arrTime - prev.arrTime;
+            // Skip duplicate/glitch gaps and trains holding at the origin terminal
+            if (gap >= 180 && !(i === 0 && prev.secsAway <= 45)) {
+              stationGaps.push(gap);
+            }
+          }
         }
+      }
+
+      const anchor =
+        originLatest && (!impliedLatest || impliedLatest.dep <= originLatest.dep + 180)
+          ? originLatest
+          : impliedLatest;
+      if (anchor) {
+        const headwaySec = stationGaps.length > 0 ? median(stationGaps) : null;
+        if (headwaySec !== null) {
+          // Use the larger direction's headway so a single bunched pair doesn't under-estimate
+          const prev = routeHeadways.get(anchor.routeId) ?? 0;
+          if (headwaySec > prev) routeHeadways.set(anchor.routeId, headwaySec);
+        }
+        activeCorridors.push({
+          cIdx,
+          corridor,
+          routeId: anchor.routeId,
+          headSign: anchor.headSign,
+          latestOriginDep: anchor.dep,
+          headwaySec,
+        });
       }
     }
 
@@ -437,6 +519,62 @@ export async function fetchLivePathData(staticData: StaticSubwayData): Promise<P
           destination: bucket.headSign,
           stops,
         });
+      }
+    }
+
+    // RidePATH only publishes the next ~2 departures per destination (~10–40 min ahead),
+    // which is shorter than many MTA-to-PATH rides. Project estimated follow-up trips for
+    // currently active corridors (for destination routing only — never station boards or map).
+    const winnerByOd = new Map<string, CorridorProjectionStat>();
+    for (const stat of activeCorridors) {
+      // Avoid double-projecting mutually exclusive services (e.g. JSQ-33S direct vs via Hoboken)
+      const odKey = `${stat.corridor.stops[0]}|${stat.corridor.target}|${stat.corridor.dir}`;
+      const prev = winnerByOd.get(odKey);
+      if (!prev || stat.latestOriginDep > prev.latestOriginDep) {
+        winnerByOd.set(odKey, stat);
+      }
+    }
+
+    const fallbackHeadway = defaultPathHeadwaySec(nowSec * 1000);
+    const horizonSec = nowSec + PATH_PROJECTION_HORIZON_SEC;
+    for (const stat of winnerByOd.values()) {
+      const rawHeadway = routeHeadways.get(stat.routeId) ?? stat.headwaySec ?? fallbackHeadway;
+      const clamped = Math.min(
+        MAX_PROJECTED_HEADWAY_SEC,
+        Math.max(MIN_PROJECTED_HEADWAY_SEC, rawHeadway)
+      );
+      const headwaySec = Math.round(clamped / 60) * 60;
+
+      let dep = stat.latestOriginDep + headwaySec;
+      while (dep <= nowSec) dep += headwaySec;
+
+      while (dep <= horizonSec) {
+        const stops: LiveTripStop[] = [];
+        let runningTime = dep;
+        for (let k = 0; k < stat.corridor.stops.length; k++) {
+          const stationId = `PATH_${stat.corridor.stops[k]}`;
+          if (staticData.stops[stationId]) {
+            stops.push({
+              stationId,
+              arrTime: runningTime,
+              depTime: runningTime,
+            });
+          }
+          if (k < stat.corridor.durations.length) {
+            runningTime += stat.corridor.durations[k];
+          }
+        }
+        if (stops.length >= 2) {
+          trips.push({
+            tripId: `path-est-${stat.cIdx}-${stat.routeId}-${dep}`,
+            routeId: stat.routeId,
+            direction: stat.corridor.dir,
+            destination: stat.headSign,
+            stops,
+            estimated: true,
+          });
+        }
+        dep += headwaySec;
       }
     }
 

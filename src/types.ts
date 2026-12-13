@@ -178,5 +178,7 @@ export interface LiveTripSchedule {
   direction: 'N' | 'S';
   destination: string;
   stops: LiveTripStop[];
+  /** True when projected past a short live-feed horizon (e.g. PATH) using current headway. */
+  estimated?: boolean;
 }
 
