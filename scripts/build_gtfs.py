@@ -124,6 +124,7 @@ ROUTE_TRUNK = {
     'L': 'L',
     'GS': 'S', 'FS': 'S', 'H': 'S', 'S': 'S',
     'SI': 'SI',
+    'PATH': 'PATH',
 }
 
 TRUNK_COLOR = {
@@ -138,17 +139,18 @@ TRUNK_COLOR = {
     'L': '#7C858C',
     'S': '#7C858C',
     'SI': '#08179C',
+    'PATH': '#0077C8',
 }
 
 TRUNK_ORDER = {
-    '123': 0, 'ACE': 1, 'BDFM': 2, 'NQRW': 3, '456': 4,
-    '7': 5, 'G': 6, 'JZ': 7, 'L': 8, 'S': 9, 'SI': 10,
+    '123': 0, 'ACE': 1, 'BDFM': 2, 'PATH': 3, 'NQRW': 4, '456': 5,
+    '7': 6, 'G': 7, 'JZ': 8, 'L': 9, 'S': 10, 'SI': 11,
 }
 
 ROUTE_ORDER = [
     '1', '2', '3', '4', '5', '6', '6X', '7', '7X',
     'A', 'C', 'E', 'B', 'D', 'F', 'FX', 'M', 'G',
-    'J', 'Z', 'L', 'N', 'Q', 'R', 'W', 'GS', 'FS', 'H', 'SI'
+    'J', 'Z', 'L', 'N', 'Q', 'R', 'W', 'GS', 'FS', 'H', 'SI', 'PATH'
 ]
 ROUTE_RANK = {r: i for i, r in enumerate(ROUTE_ORDER)}
 
@@ -592,6 +594,114 @@ for trunk, edges_dict in trunk_raw_edges.items():
                 adj[v] = [x for x in adj[v] if x[2] != ekey]
 
     trunk_clean_edges[trunk] = kept
+
+# 8b. Ingest Port Authority Trans-Hudson (PATH) stations & official curved GTFS track shapes
+PATH_GTFS_DIR = '/tmp/gtfs_path'
+if os.path.exists(f'{PATH_GTFS_DIR}/stops.txt') and os.path.exists(f'{PATH_GTFS_DIR}/shapes.txt'):
+    routes['PATH'] = {
+        'id': 'PATH',
+        'shortName': 'PATH',
+        'longName': 'Port Authority Trans-Hudson (NJ ↔ NY)',
+        'color': '#0077C8',
+        'textColor': '#FFFFFF',
+        'feed': 'path',
+    }
+
+    # Map PATH GTFS parent stop_id -> (canonical code, display name, city/borough, nearby MTA complex id)
+    PATH_STOP_META = {
+        '26733': ('PATH_NWK', 'Newark Penn Station (PATH)', 'Newark, NJ', None),
+        '26729': ('PATH_HAR', 'Harrison (PATH)', 'Harrison, NJ', None),
+        '26731': ('PATH_JSQ', 'Journal Square (PATH)', 'Jersey City, NJ', None),
+        '26728': ('PATH_GRV', 'Grove St (PATH)', 'Jersey City, NJ', None),
+        '26727': ('PATH_EXP', 'Exchange Place (PATH)', 'Jersey City, NJ', None),
+        '26732': ('PATH_NEW', 'Newport (PATH)', 'Jersey City, NJ', None),
+        '26730': ('PATH_HOB', 'Hoboken (PATH)', 'Hoboken, NJ', None),
+        '26734': ('PATH_WTC', 'World Trade Center (PATH)', 'Manhattan', '228'),
+        '26726': ('PATH_CHR', 'Christopher St (PATH)', 'Manhattan', '133'),
+        '26725': ('PATH_09S', '9th St (PATH)', 'Manhattan', 'A32'),
+        '26722': ('PATH_14S', '14th St (PATH)', 'Manhattan', '132'),
+        '26723': ('PATH_23S', '23rd St (PATH)', 'Manhattan', 'D18'),
+        '26724': ('PATH_33S', '33rd St (PATH)', 'Manhattan', 'D17'),
+    }
+
+    path_coords = {}
+    with open(f'{PATH_GTFS_DIR}/stops.txt') as f:
+        for r in csv.DictReader(f):
+            gid = r['stop_id']
+            if gid in PATH_STOP_META:
+                code, name, boro, mta_link = PATH_STOP_META[gid]
+                lat, lon = round(float(r['stop_lat']), 6), round(float(r['stop_lon']), 6)
+                path_coords[code] = (lon, lat)
+                parents[code] = {'id': code, 'name': name, 'lat': lat, 'lon': lon, 'parent': '', 'locationType': '1'}
+                stop_to_station[code] = code
+                transfers = [mta_link] if (mta_link and mta_link in station_by_id) else []
+                st_obj = {
+                    'id': code,
+                    'name': name,
+                    'lat': lat,
+                    'lon': lon,
+                    'borough': boro,
+                    'stopIds': [code],
+                    'routes': ['PATH'],
+                    'northLabel': 'To New York',
+                    'southLabel': 'To New Jersey',
+                    'transfers': transfers,
+                    'platforms': [{'lat': lat, 'lon': lon}],
+                }
+                stations.append(st_obj)
+                station_by_id[code] = st_obj
+                if mta_link and mta_link in station_by_id:
+                    if code not in station_by_id[mta_link]['transfers']:
+                        station_by_id[mta_link]['transfers'].append(code)
+
+    # Load PATH GTFS shapes
+    path_shapes_raw = collections.defaultdict(list)
+    with open(f'{PATH_GTFS_DIR}/shapes.txt') as f:
+        for r in csv.DictReader(f):
+            path_shapes_raw[r['shape_id']].append(
+                (int(r['shape_pt_sequence']), float(r['shape_pt_lon']), float(r['shape_pt_lat']))
+            )
+    path_shapes = {
+        sid: [(lon, lat) for _, lon, lat in sorted(pts, key=lambda x: x[0])]
+        for sid, pts in path_shapes_raw.items()
+    }
+
+    # Exact 14 physical PATH track segments mapped to their official GTFS shape_id
+    PATH_PHYSICAL_EDGES = [
+        ('PATH_NWK', 'PATH_HAR', 'p_4496'),
+        ('PATH_HAR', 'PATH_JSQ', 'p_4496'),
+        ('PATH_JSQ', 'PATH_GRV', 'p_4496'),
+        ('PATH_GRV', 'PATH_EXP', 'p_4496'),
+        ('PATH_EXP', 'PATH_WTC', 'p_4496'),
+        ('PATH_GRV', 'PATH_NEW', 'p_4498'),
+        ('PATH_EXP', 'PATH_NEW', 'p_4507'),
+        ('PATH_NEW', 'PATH_HOB', 'p_4498'),
+        ('PATH_NEW', 'PATH_CHR', 'p_4499'),
+        ('PATH_HOB', 'PATH_CHR', 'p_4498'),
+        ('PATH_CHR', 'PATH_09S', 'p_4498'),
+        ('PATH_09S', 'PATH_14S', 'p_4498'),
+        ('PATH_14S', 'PATH_23S', 'p_4498'),
+        ('PATH_23S', 'PATH_33S', 'p_4498'),
+    ]
+
+    path_clean_edges = {}
+    for u, v, shid in PATH_PHYSICAL_EDGES:
+        if u not in path_coords or v not in path_coords:
+            continue
+        sp = (u, v) if u < v else (v, u)
+        u_lon, u_lat = path_coords[sp[0]]
+        v_lon, v_lat = path_coords[sp[1]]
+        poly = path_shapes.get(shid)
+        sliced = slice_polyline(poly, u_lon, u_lat, v_lon, v_lat) if poly else None
+        if not sliced:
+            sliced = [(u_lon, u_lat), (v_lon, v_lat)]
+        simp = rdp(sliced, eps=0.00008)
+        trunk_edge_poly['PATH'][sp] = simp
+        path_clean_edges[sp] = {'PATH'}
+        if len(simp) >= 3:
+            curved_segments[f'{sp[0]}|{sp[1]}'] = [[round(x, 5), round(y, 5)] for x, y in simp]
+
+    trunk_clean_edges['PATH'] = path_clean_edges
 
 # 9. Chain contiguous degree-2 edges of each trunk into LONG continuous branches,
 #    then apply Chaikin smoothing so every curve is silky smooth!

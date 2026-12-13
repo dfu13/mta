@@ -10,6 +10,7 @@ import type {
 } from '../types';
 import { decodeGtfsRtFeed } from '../utils/gtfsRtDecoder';
 import { computeGeoBearing, sampleAlongPolyline } from '../utils/transit';
+import { fetchLivePathData } from './pathClient';
 
 const FEED_NAMES = [
   'gtfs',
@@ -173,9 +174,10 @@ export async function fetchLiveMtaSnapshot(
   const nowSec = Math.floor(nowMs / 1000);
   const segments = staticData.segments;
 
-  const [buffers, alerts] = await Promise.all([
+  const [buffers, alerts, pathLive] = await Promise.all([
     Promise.all(FEED_NAMES.map((name) => fetchFeedBuffer(name))),
     fetchServiceAlerts(staticData),
+    fetchLivePathData(staticData),
   ]);
 
   let feedsHealthy = 0;
@@ -399,6 +401,15 @@ export async function fetchLiveMtaSnapshot(
     } catch (err) {
       console.error(`Failed decoding MTA feed ${FEED_NAMES[i]}:`, err);
     }
+  }
+
+  // Merge live PATH arrivals and estimated trains
+  if (pathLive.healthy) {
+    for (const [stId, list] of pathLive.arrivalsByStation.entries()) {
+      const existing = arrivalsByStation.get(stId) ?? [];
+      arrivalsByStation.set(stId, [...existing, ...list]);
+    }
+    trains.push(...pathLive.trains);
   }
 
   const nextByStation: Record<string, ArrivalItem[]> = {};

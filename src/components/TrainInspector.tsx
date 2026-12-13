@@ -31,7 +31,14 @@ export function TrainInspector({
           <div style={{ minWidth: 0 }}>
             <div className="train-inspector-dest">{train.destination}</div>
             <div className="train-inspector-sub">
-              {train.direction === 'N' ? 'Northbound' : 'Southbound'} &middot; {statusText}
+              {train.routeId.startsWith('PATH')
+                ? train.direction === 'N'
+                  ? 'To New York'
+                  : 'To New Jersey'
+                : train.direction === 'N'
+                  ? 'Northbound'
+                  : 'Southbound'}{' '}
+              &middot; {statusText}
             </div>
           </div>
         </div>

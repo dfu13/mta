@@ -43,6 +43,7 @@ interface StopViewProps {
 function formatStatusLabel(item: ArrivalItem): string {
   if (item.status === 'STOPPED_AT') return 'At platform';
   if (item.status === 'INCOMING_AT') return 'Approaching';
+  if (item.routeId.startsWith('PATH')) return 'Live PATH';
   if (item.currentStopName) return `Near ${item.currentStopName}`;
   return 'Scheduled';
 }
@@ -83,6 +84,8 @@ export function StopView({
     return formatDistance(mi);
   }, [userLocation, station.lat, station.lon]);
 
+  const isPathStation = station.id.startsWith('PATH_');
+
   const filterArrivals = (items: ArrivalItem[]) => {
     const nowSec = Math.floor(nowMs / 1000);
     return items
@@ -90,6 +93,7 @@ export function StopView({
       .filter((item) => {
         if (!routeFilter) return true;
         if (item.routeId === routeFilter) return true;
+        if (routeFilter === 'PATH' && item.routeId.startsWith('PATH')) return true;
         if (routeFilter === '6' && item.routeId === '6X') return true;
         if (routeFilter === '7' && item.routeId === '7X') return true;
         if (routeFilter === 'F' && item.routeId === 'FX') return true;
@@ -249,22 +253,26 @@ export function StopView({
           </div>
         )}
 
-        <section className="direction-board" aria-label="Northbound departures">
+        <section className="direction-board" aria-label={isPathStation ? 'To New York departures' : 'Northbound departures'}>
           <div className="direction-header">
             <div className="direction-title">
               <ArrowUp size={14} />
-              <span>Northbound / Uptown</span>
+              <span>{isPathStation ? 'To New York' : 'Northbound / Uptown'}</span>
             </div>
-            <div className="direction-sub" title={station.northLabel}>
-              {station.northLabel}
-            </div>
+            {!isPathStation && (
+              <div className="direction-sub" title={station.northLabel}>
+                {station.northLabel}
+              </div>
+            )}
           </div>
 
           <div className="arrival-rows">
             {!data ? (
-              <div className="empty-arrivals">Loading live MTA arrivals&hellip;</div>
+              <div className="empty-arrivals">Loading live arrivals&hellip;</div>
             ) : northbound.length === 0 ? (
-              <div className="empty-arrivals">No upcoming northbound trains reported</div>
+              <div className="empty-arrivals">
+                {isPathStation ? 'No upcoming NY-bound PATH trains reported' : 'No upcoming northbound trains reported'}
+              </div>
             ) : (
               northbound.map((item) => {
                 const eta = formatMinutesAway(item.arrivalTime, nowMs);
@@ -300,22 +308,26 @@ export function StopView({
           </div>
         </section>
 
-        <section className="direction-board" aria-label="Southbound departures">
+        <section className="direction-board" aria-label={isPathStation ? 'To New Jersey departures' : 'Southbound departures'}>
           <div className="direction-header">
             <div className="direction-title">
               <ArrowDown size={14} />
-              <span>Southbound / Downtown</span>
+              <span>{isPathStation ? 'To New Jersey' : 'Southbound / Downtown'}</span>
             </div>
-            <div className="direction-sub" title={station.southLabel}>
-              {station.southLabel}
-            </div>
+            {!isPathStation && (
+              <div className="direction-sub" title={station.southLabel}>
+                {station.southLabel}
+              </div>
+            )}
           </div>
 
           <div className="arrival-rows">
             {!data ? (
-              <div className="empty-arrivals">Loading live MTA arrivals&hellip;</div>
+              <div className="empty-arrivals">Loading live arrivals&hellip;</div>
             ) : southbound.length === 0 ? (
-              <div className="empty-arrivals">No upcoming southbound trains reported</div>
+              <div className="empty-arrivals">
+                {isPathStation ? 'No upcoming NJ-bound PATH trains reported' : 'No upcoming southbound trains reported'}
+              </div>
             ) : (
               southbound.map((item) => {
                 const eta = formatMinutesAway(item.arrivalTime, nowMs);

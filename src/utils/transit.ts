@@ -32,13 +32,19 @@ export const ROUTE_COLORS: Record<string, { bg: string; fg: string; label: strin
   H: { bg: '#7C858C', fg: '#FFFFFF', label: 'S' },
   SI: { bg: '#08179C', fg: '#FFFFFF', label: 'SIR' },
   SIR: { bg: '#08179C', fg: '#FFFFFF', label: 'SIR' },
+  PATH: { bg: '#0077C8', fg: '#FFFFFF', label: 'PATH' },
+  PATH_RED: { bg: '#D93A30', fg: '#FFFFFF', label: 'PATH' },
+  PATH_GRN: { bg: '#65C100', fg: '#FFFFFF', label: 'PATH' },
+  PATH_BLU: { bg: '#4D92FB', fg: '#FFFFFF', label: 'PATH' },
+  PATH_YEL: { bg: '#FF9900', fg: '#111318', label: 'PATH' },
+  PATH_BLU_YEL: { bg: '#4D92FB', fg: '#FFFFFF', label: 'PATH' },
 };
 
 export const FILTER_ROUTES = [
   '1', '2', '3', '4', '5', '6', '7',
   'A', 'C', 'E', 'B', 'D', 'F', 'M',
   'G', 'J', 'Z', 'L', 'N', 'Q', 'R', 'W',
-  'GS', 'SI',
+  'GS', 'SI', 'PATH',
 ];
 
 export function getRouteStyle(routeId: string, routesMap?: Record<string, RouteMeta>) {
@@ -62,6 +68,9 @@ export function routeMatchesFilter(routeId: string, activeFilter: string | null)
   if (activeFilter === '7' && routeId === '7X') return true;
   if (activeFilter === 'F' && routeId === 'FX') return true;
   if (activeFilter === 'GS' && (routeId === 'GS' || routeId === 'FS' || routeId === 'H' || routeId === 'S')) {
+    return true;
+  }
+  if (activeFilter === 'PATH' && routeId.startsWith('PATH')) {
     return true;
   }
   return false;
@@ -267,17 +276,35 @@ export function createTrainSprite(routeId: string): {
   ctx.fill();
   ctx.restore();
 
-  ctx.beginPath();
-  ctx.arc(cx, cy, r, 0, Math.PI * 2);
-  ctx.fillStyle = style.bg;
-  ctx.fill();
+  // Official colored fill (supports dual-color split for PATH via Hoboken)
+  if (routeId === 'PATH_BLU_YEL') {
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.clip();
+    ctx.fillStyle = '#4D92FB';
+    ctx.fillRect(0, 0, size, size);
+    ctx.beginPath();
+    ctx.moveTo(size, 0);
+    ctx.lineTo(size, size);
+    ctx.lineTo(0, size);
+    ctx.closePath();
+    ctx.fillStyle = '#FF9900';
+    ctx.fill();
+    ctx.restore();
+  } else {
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fillStyle = style.bg;
+    ctx.fill();
+  }
 
-  ctx.fillStyle = style.fg;
+  ctx.fillStyle = routeId === 'PATH_BLU_YEL' ? '#FFFFFF' : style.fg;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  const fontSize = style.label.length > 2 ? 15 : 25;
+  const fontSize = style.label.length >= 4 ? 12 : style.label.length > 2 ? 15 : 25;
   ctx.font = `800 ${fontSize}px "Helvetica Neue", "Plus Jakarta Sans", Arial, sans-serif`;
-  ctx.fillText(style.label, cx, cy + 1);
+  ctx.fillText(style.label, cx, cy + 0.5);
 
   const imgData = ctx.getImageData(0, 0, size, size);
   return {
