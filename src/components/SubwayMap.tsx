@@ -4,6 +4,7 @@ import 'maplibre-gl/dist/maplibre-gl.css';
 import type { LiveTrain, Station, StaticSubwayData } from '../types';
 import {
   createHeadingArrowSprite,
+  createPathStopTriangleSprite,
   createTrainSprite,
   interpolateTrainPose,
   ROUTE_COLORS,
@@ -212,6 +213,12 @@ export function SubwayMap({
       if (!map.hasImage('train-arrow')) {
         map.addImage('train-arrow', createHeadingArrowSprite(), { pixelRatio: 2 });
       }
+      for (const variant of ['default', 'fav', 'selected'] as const) {
+        const key = `path-stop-${variant}`;
+        if (!map.hasImage(key)) {
+          map.addImage(key, createPathStopTriangleSprite(variant), { pixelRatio: 2 });
+        }
+      }
 
       map.addSource('subway-lines', {
         type: 'geojson',
@@ -360,29 +367,28 @@ export function SubwayMap({
         },
       });
 
-      // 6. Station platform dots (MTA = white fill / black ring; PATH = full solid black / crisp white ring)
+      // 6. MTA station platform dots (white circle with charcoal outline)
       map.addLayer({
         id: 'stations-dots',
         type: 'circle',
         source: 'subway-stations',
+        filter: ['!=', ['get', 'isPath'], 1],
         paint: {
           'circle-radius': [
             'interpolate',
             ['linear'],
             ['zoom'],
             10,
-            ['case', ['==', ['get', 'isPath'], 1], 3.4, ['==', ['get', 'isHub'], 1], 3.3, 2.2],
+            ['case', ['==', ['get', 'isHub'], 1], 3.3, 2.2],
             13,
-            ['case', ['==', ['get', 'isPath'], 1], 5.4, ['==', ['get', 'isHub'], 1], 5.4, 4.0],
+            ['case', ['==', ['get', 'isHub'], 1], 5.4, 4.0],
             16,
-            ['case', ['==', ['get', 'isPath'], 1], 7.8, ['==', ['get', 'isHub'], 1], 7.8, 6.0],
+            ['case', ['==', ['get', 'isHub'], 1], 7.8, 6.0],
           ],
           'circle-color': [
             'case',
             ['==', ['get', 'isSelected'], 1],
             '#0062CF',
-            ['==', ['get', 'isPath'], 1],
-            '#111318',
             ['==', ['get', 'isFav'], 1],
             '#FFF5E0',
             '#FFFFFF',
@@ -391,8 +397,6 @@ export function SubwayMap({
             'case',
             ['==', ['get', 'isSelected'], 1],
             '#FFFFFF',
-            ['==', ['get', 'isPath'], 1],
-            ['case', ['==', ['get', 'isFav'], 1], '#D98200', '#FFFFFF'],
             ['==', ['get', 'isFav'], 1],
             '#D98200',
             '#111318',
@@ -400,6 +404,30 @@ export function SubwayMap({
           'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 10, 1.2, 13, 1.9, 16, 2.3],
           'circle-opacity': ['case', ['==', ['get', 'matchesFilter'], 1], 1, 0.24],
           'circle-stroke-opacity': ['case', ['==', ['get', 'matchesFilter'], 1], 1, 0.24],
+        },
+      });
+
+      // 6b. PATH station markers (white triangle with charcoal outline)
+      map.addLayer({
+        id: 'path-station-triangles',
+        type: 'symbol',
+        source: 'subway-stations',
+        filter: ['==', ['get', 'isPath'], 1],
+        layout: {
+          'icon-image': [
+            'case',
+            ['==', ['get', 'isSelected'], 1],
+            'path-stop-selected',
+            ['==', ['get', 'isFav'], 1],
+            'path-stop-fav',
+            'path-stop-default',
+          ],
+          'icon-size': ['interpolate', ['linear'], ['zoom'], 10, 0.45, 13, 0.68, 16, 0.94],
+          'icon-allow-overlap': true,
+          'icon-ignore-placement': true,
+        },
+        paint: {
+          'icon-opacity': ['case', ['==', ['get', 'matchesFilter'], 1], 1, 0.28],
         },
       });
 
@@ -475,13 +503,17 @@ export function SubwayMap({
         map.getCanvas().style.cursor = '';
       });
 
-      map.on('mouseenter', 'stations-dots', (e) => {
+      const handleStationEnter = (e: maplibregl.MapLayerMouseEvent) => {
         map.getCanvas().style.cursor = 'pointer';
         const feat = e.features?.[0];
         if (!feat || feat.geometry.type !== 'Point') return;
         const coords = feat.geometry.coordinates as [number, number];
         const name = String(feat.properties?.name || '');
-        const routesStr = String(feat.properties?.routesStr || '');
+        const routesStr = String(feat.properties?.routesStr || '')
+          .replace(/PATH_[A-Z]+/g, 'PATH')
+          .split(' ')
+          .filter((v, i, arr) => arr.indexOf(v) === i)
+          .join(' ');
         hoverPopup
           .setLngLat(coords)
           .setHTML(
@@ -491,12 +523,17 @@ export function SubwayMap({
             </div>`
           )
           .addTo(map);
-      });
+      };
 
-      map.on('mouseleave', 'stations-dots', () => {
+      const handleStationLeave = () => {
         map.getCanvas().style.cursor = '';
         hoverPopup.remove();
-      });
+      };
+
+      map.on('mouseenter', 'stations-dots', handleStationEnter);
+      map.on('mouseleave', 'stations-dots', handleStationLeave);
+      map.on('mouseenter', 'path-station-triangles', handleStationEnter);
+      map.on('mouseleave', 'path-station-triangles', handleStationLeave);
 
       map.on('mouseenter', 'transfer-connectors-casing', () => {
         map.getCanvas().style.cursor = 'pointer';
@@ -505,7 +542,7 @@ export function SubwayMap({
         map.getCanvas().style.cursor = '';
       });
 
-      // Click handler: prioritize live train, then station dots/transfer connectors
+      // Click handler: prioritize live train, then station dots/triangles/transfer connectors
       map.on('click', (e) => {
         const trainHits = map.queryRenderedFeatures(e.point, {
           layers: ['live-trains-bullets'],
@@ -520,7 +557,7 @@ export function SubwayMap({
         }
 
         const stationHits = map.queryRenderedFeatures(e.point, {
-          layers: ['stations-dots', 'stations-fav-halo', 'transfer-connectors-casing'],
+          layers: ['path-station-triangles', 'stations-dots', 'stations-fav-halo', 'transfer-connectors-casing'],
         });
         if (stationHits.length > 0) {
           const props = stationHits[0].properties;

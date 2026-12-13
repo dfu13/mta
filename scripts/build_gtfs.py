@@ -276,6 +276,8 @@ for tid, seq_list in trip_stops.items():
             pair_routes[ekey][brid] += 1
 
 # 5. Merge official MTA transfer complexes
+# Keep out-of-system 4-block street walk Lex/63 St (B08) <-> Lex/59 St (629/R11) as linked stations
+SEPARATE_TRANSFER_STOPS = {'B08'}
 transfer_adj = collections.defaultdict(set)
 merge_adj = collections.defaultdict(set)
 with open(f'{GTFS_DIR}/transfers.txt') as f:
@@ -284,6 +286,8 @@ with open(f'{GTFS_DIR}/transfers.txt') as f:
         if a != b and a in parents and b in parents:
             transfer_adj[a].add(b)
             transfer_adj[b].add(a)
+            if a in SEPARATE_TRANSFER_STOPS or b in SEPARATE_TRANSFER_STOPS:
+                continue
             dist = haversine_m(parents[a]['lat'], parents[a]['lon'], parents[b]['lat'], parents[b]['lon'])
             same_name = parents[a]['name'].lower().strip() == parents[b]['name'].lower().strip()
             if same_name or dist <= 340:
@@ -595,20 +599,43 @@ for trunk, edges_dict in trunk_raw_edges.items():
 
     kept = {k: set(v) for k, v in edges_dict.items()}
 
-    # Collapse express/bypass chords onto the underlying local path whenever a tight local path
-    # exists (<= 1.24x length, or <= +220m) — e.g. M's Bway-Laf -> Essex collapses onto Bway-Laf -> 2 Av -> Delancey/Essex!
+    # Collapse express/bypass chords onto the underlying local path ONLY when the physical geometry
+    # actually runs along the same corridor (every sampled point within 140m of the local path),
+    # preserving genuinely separate tunnels like the 63rd St Q tunnel vs 60th St N/R/W tunnel!
+    def edge_follows_path(poly, path_edges):
+        # Sample 3 interior points (25%, 50%, 75%) of poly and verify each is within 140m of path_edges
+        if len(poly) < 2:
+            return True
+        res = resample_polyline(poly, step_m=90.0)
+        n = len(res)
+        sample_idxs = [n // 4, n // 2, (3 * n) // 4]
+        for idx in sample_idxs:
+            px, py = res[min(max(idx, 0), n - 1)]
+            min_d = float('inf')
+            for ae in path_edges:
+                apoly = trunk_edge_poly[trunk].get(ae)
+                if not apoly or len(apoly) < 2:
+                    continue
+                _, _, d_m, _, _ = project_point_onto_polyline(px, py, apoly)
+                if d_m < min_d:
+                    min_d = d_m
+            if min_d > 140.0:
+                return False
+        return True
+
     for ekey in sorted(edges_dict.keys(), key=lambda e: edge_len[e], reverse=True):
         u, v = ekey
         direct_len = edge_len[ekey]
         alt_len, alt_edges = dijkstra_excluding(adj, u, v, ekey)
         if alt_len is not None and alt_edges:
             if alt_len <= max(direct_len * 1.24, direct_len + 220.0):
-                rts = kept.pop(ekey, set())
-                for ae in alt_edges:
-                    if ae in kept:
-                        kept[ae] |= rts
-                adj[u] = [x for x in adj[u] if x[2] != ekey]
-                adj[v] = [x for x in adj[v] if x[2] != ekey]
+                if edge_follows_path(trunk_edge_poly[trunk][ekey], alt_edges):
+                    rts = kept.pop(ekey, set())
+                    for ae in alt_edges:
+                        if ae in kept:
+                            kept[ae] |= rts
+                    adj[u] = [x for x in adj[u] if x[2] != ekey]
+                    adj[v] = [x for x in adj[v] if x[2] != ekey]
 
     trunk_clean_edges[trunk] = kept
 
