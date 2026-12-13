@@ -164,6 +164,7 @@ export interface StationDeparturesResponse {
   southbound: ArrivalItem[];
   alerts: ServiceAlert[];
   approachingTrains: LiveTrain[];
+  suspendedRoutes?: string[];
 }
 
 export type DestinationIcon = 'home' | 'work' | 'gym' | 'school' | 'pin';

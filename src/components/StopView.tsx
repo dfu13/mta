@@ -103,6 +103,19 @@ export function StopView({
     return buildStationDepartures(station, liveData);
   }, [station, liveData]);
 
+  const hasSuspensionAlert = Boolean(data?.alerts.some((a) => a.effect === 'NO_SERVICE'));
+  useEffect(() => {
+    if (hasSuspensionAlert) setAlertsExpanded(true);
+  }, [station.id, hasSuspensionAlert]);
+
+  const suspendedSet = useMemo(
+    () => new Set(data?.suspendedRoutes ?? []),
+    [data?.suspendedRoutes]
+  );
+  const allStationRoutesSuspended =
+    station.routes.length > 0 && station.routes.every((r) => suspendedSet.has(r));
+  const filteredRouteSuspended = routeFilter !== null && suspendedSet.has(routeFilter);
+
   const distanceText = useMemo(() => {
     if (!userLocation) return null;
     const mi = haversineMiles(userLocation.lat, userLocation.lon, station.lat, station.lon);
@@ -323,7 +336,8 @@ export function StopView({
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
                 <AlertTriangle size={14} />
                 <span>
-                  {data.alerts.length} Active MTA Service {data.alerts.length === 1 ? 'Alert' : 'Alerts'}
+                  {data.alerts.length} Active {isPathStation ? 'PATH' : 'MTA'} Service{' '}
+                  {data.alerts.length === 1 ? 'Alert' : 'Alerts'}
                 </span>
               </span>
               {alertsExpanded ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
@@ -406,7 +420,13 @@ export function StopView({
               <div className="empty-arrivals">Loading live arrivals&hellip;</div>
             ) : northbound.length === 0 ? (
               <div className="empty-arrivals">
-                {isPathStation ? 'No upcoming NY-bound PATH trains reported' : 'No upcoming northbound trains reported'}
+                {filteredRouteSuspended
+                  ? 'Service suspended on this line — see alert above'
+                  : isPathStation && allStationRoutesSuspended
+                    ? 'PATH service currently suspended — see alert above'
+                    : isPathStation
+                      ? 'No upcoming NY-bound PATH trains reported'
+                      : 'No upcoming northbound trains reported'}
               </div>
             ) : (
               northbound.map((item) => {
@@ -467,7 +487,13 @@ export function StopView({
               <div className="empty-arrivals">Loading live arrivals&hellip;</div>
             ) : southbound.length === 0 ? (
               <div className="empty-arrivals">
-                {isPathStation ? 'No upcoming NJ-bound PATH trains reported' : 'No upcoming southbound trains reported'}
+                {filteredRouteSuspended
+                  ? 'Service suspended on this line — see alert above'
+                  : isPathStation && allStationRoutesSuspended
+                    ? 'PATH service currently suspended — see alert above'
+                    : isPathStation
+                      ? 'No upcoming NJ-bound PATH trains reported'
+                      : 'No upcoming southbound trains reported'}
               </div>
             ) : (
               southbound.map((item) => {

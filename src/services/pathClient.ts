@@ -4,6 +4,7 @@ import type {
   LiveTripSchedule,
   LiveTripStop,
   PathScheduledCorridor,
+  ServiceAlert,
   StaticSubwayData,
   TrainStatus,
 } from '../types';
@@ -11,6 +12,11 @@ import { getNycDayAndMinutes } from '../utils/destinations';
 import { computeGeoBearing, sampleTrackBetweenStops } from '../utils/transit';
 
 const PATH_PROXY_URL = 'https://path-proxy.dfu-lfhs.workers.dev/';
+const PATH_ALERTS_URL = 'https://path-proxy.dfu-lfhs.workers.dev/alerts';
+const PATH_ALERTS_TTL_MS = 30_000;
+const PATH_ALERTS_STALE_MAX_MS = 5 * 60_000;
+const PATH_MSG_MAX_AGE_SEC = 600; // ignore ridepath entries whose lastUpdated is >10 min old
+const PATH_MSG_EXPIRED_SEC = 300; // ignore entries whose computed arrival passed >5 min ago
 const PATH_PROJECTION_HORIZON_SEC = 7200; // match MTA trip horizon (2 hours)
 const MIN_PROJECTED_HEADWAY_SEC = 300; // 5 min floor
 const MAX_PROJECTED_HEADWAY_SEC = 2400; // 40 min ceiling (overnight PATH)
@@ -271,25 +277,291 @@ const PATH_CORRIDORS: PathCorridorSpec[] = [
   },
 ];
 
+const ALL_PATH_ROUTES = [
+  'PATH_RED',
+  'PATH_GRN',
+  'PATH_BLU',
+  'PATH_YEL',
+  'PATH_BLU_YEL',
+] as const;
+
+// Ordered longest-first so "JSQ-33 via HOB" is consumed before "JSQ-33"
+const PATH_LINE_PATTERNS: Array<{ re: RegExp; routeId: string }> = [
+  { re: /\b(?:JSQ|33)\s*[-–/]\s*(?:33|JSQ)\s+via\s+(?:HOB|HOBOKEN)\b/gi, routeId: 'PATH_BLU_YEL' },
+  { re: /\b(?:NWK\s*[-–/]\s*WTC|WTC\s*[-–/]\s*NWK)\b/gi, routeId: 'PATH_RED' },
+  { re: /\b(?:HOB\s*[-–/]\s*WTC|WTC\s*[-–/]\s*HOB)\b/gi, routeId: 'PATH_GRN' },
+  { re: /\b(?:HOB\s*[-–/]\s*33|33\s*[-–/]\s*HOB)\b/gi, routeId: 'PATH_BLU' },
+  { re: /\b(?:JSQ\s*[-–/]\s*33|33\s*[-–/]\s*JSQ)\b/gi, routeId: 'PATH_YEL' },
+];
+
+const PATH_STATION_ALIAS: Record<string, string> = {
+  NWK: 'PATH_NWK',
+  HAR: 'PATH_HAR',
+  JSQ: 'PATH_JSQ',
+  GRV: 'PATH_GRV',
+  EXP: 'PATH_EXP',
+  EXPL: 'PATH_EXP',
+  WTC: 'PATH_WTC',
+  NEW: 'PATH_NEW',
+  NWPT: 'PATH_NEW',
+  HOB: 'PATH_HOB',
+  CHR: 'PATH_CHR',
+  '09S': 'PATH_09S',
+  '9S': 'PATH_09S',
+  '14S': 'PATH_14S',
+  '23S': 'PATH_23S',
+  '33S': 'PATH_33S',
+};
+
+const ALL_LINES_RE =
+  /\b(?:all\s+(?:path\s+)?(?:lines|service|trains)|system[- ]?wide|path\s+service\s+(?:(?:is|remains|has\s+been)\s+)?(?:suspended|delayed|resum\w*|restored|operating\s+normally))\b/i;
+const RESUMING_RE =
+  /\b(?:resum\w*|restored|normal service|operating normally|back in service|no longer suspended)\b/i;
+const SUSPENDED_RE = /\b(?:suspended|suspension|no service)\b/i;
+const DELAYED_RE = /\bdelay\w*\b/i;
+const FACILITY_ONLY_RE = /\b(?:elevator|escalator)\b/i;
+const CROSS_HONOR_RE = /\bcross[- ]?honor/i;
+
+function extractPathRoutes(text: string): string[] {
+  const found = new Set<string>();
+  let remaining = text;
+  for (const { re, routeId } of PATH_LINE_PATTERNS) {
+    re.lastIndex = 0;
+    if (re.test(remaining)) {
+      found.add(routeId);
+      re.lastIndex = 0;
+      remaining = remaining.replace(re, ' ');
+    }
+  }
+  return Array.from(found);
+}
+
+type PathLineState = 'normal' | 'delayed' | 'suspended';
+
+interface EverbridgeIncident {
+  CreatedDate?: string | number;
+  ModifiedDate?: string | number;
+  incidentMessage?: {
+    subject?: string;
+    preMessage?: string;
+    formVariableItems?: Array<{
+      variableName?: string;
+      val?: string[];
+    }>;
+  };
+}
+
+export interface ParsedPathAlerts {
+  alerts: ServiceAlert[];
+  suspendedRoutes: Set<string>;
+}
+
+/**
+ * Parse PANYNJ's Everbridge PATH incidents JSON into ServiceAlerts and currently suspended routes.
+ * Parses per-clause statuses from preMessage (since Everbridge only has one Status dropdown even
+ * when one line is suspended and another is resuming), falling back to formVariableItems.
+ * Safely returns empty results if the proxy hasn't been updated yet (e.g. returns ridepath.json).
+ */
+export function parsePathAlertsResponse(json: unknown): ParsedPathAlerts {
+  const empty: ParsedPathAlerts = { alerts: [], suspendedRoutes: new Set() };
+  if (!json || typeof json !== 'object') return empty;
+  const body = json as { status?: unknown; data?: unknown };
+  if (body.status !== 'Success' || !Array.isArray(body.data)) return empty;
+
+  const incidents = [...(body.data as EverbridgeIncident[])].sort((a, b) => {
+    const ta = Number(a?.ModifiedDate ?? a?.CreatedDate ?? 0) || 0;
+    const tb = Number(b?.ModifiedDate ?? b?.CreatedDate ?? 0) || 0;
+    return ta - tb; // oldest first so newer updates override per-route state
+  });
+
+  const routeState = new Map<string, PathLineState>();
+  const alerts: ServiceAlert[] = [];
+
+  for (let i = 0; i < incidents.length; i++) {
+    const inc = incidents[i];
+    const msg = inc?.incidentMessage;
+    if (!msg) continue;
+
+    const header = (msg.subject || 'PATH Service Alert').replace(/\s+/g, ' ').trim();
+    const rawPre = (msg.preMessage || '').trim();
+    const description = rawPre.replace(/\s+/g, ' ').trim();
+
+    const vars = new Map<string, string[]>();
+    for (const item of msg.formVariableItems ?? []) {
+      if (item?.variableName && Array.isArray(item.val)) {
+        vars.set(item.variableName.toLowerCase(), item.val.map((v) => String(v)));
+      }
+    }
+
+    const formLines = extractPathRoutes((vars.get('lines') ?? []).join(' '));
+    const formStatus = (vars.get('status') ?? []).join(' ');
+    const stationSet = new Set<string>();
+    for (const s of vars.get('station') ?? []) {
+      const mapped = PATH_STATION_ALIAS[s.trim().toUpperCase()];
+      if (mapped) stationSet.add(mapped);
+    }
+
+    const alertRoutes = new Set<string>(formLines);
+    let incidentHasSuspension = false;
+    let incidentHasDelay = false;
+    let matchedClauseStatus = false;
+
+    const clauses = rawPre
+      .split(/[.;\n]+/)
+      .map((c) => c.replace(/^\s*\d{1,2}:\d{2}\s*[AP]M\s*:\s*/i, '').trim())
+      .filter(Boolean);
+
+    for (const clause of clauses) {
+      if (FACILITY_ONLY_RE.test(clause)) continue;
+      let clauseRoutes = extractPathRoutes(clause);
+      for (const r of clauseRoutes) alertRoutes.add(r);
+      if (clauseRoutes.length === 0 && !CROSS_HONOR_RE.test(clause) && ALL_LINES_RE.test(clause)) {
+        clauseRoutes = [...ALL_PATH_ROUTES];
+      }
+      if (clauseRoutes.length === 0) continue;
+
+      const isResuming = RESUMING_RE.test(clause);
+      const isSuspended = !isResuming && SUSPENDED_RE.test(clause);
+      const isDelayed = DELAYED_RE.test(clause);
+
+      if (isSuspended) {
+        matchedClauseStatus = true;
+        incidentHasSuspension = true;
+        for (const r of clauseRoutes) {
+          routeState.set(r, 'suspended');
+          alertRoutes.add(r);
+        }
+      } else if (isResuming) {
+        matchedClauseStatus = true;
+        if (isDelayed) incidentHasDelay = true;
+        const next: PathLineState = isDelayed ? 'delayed' : 'normal';
+        for (const r of clauseRoutes) {
+          routeState.set(r, next);
+          alertRoutes.add(r);
+        }
+      } else if (isDelayed) {
+        matchedClauseStatus = true;
+        incidentHasDelay = true;
+        for (const r of clauseRoutes) {
+          routeState.set(r, 'delayed');
+          alertRoutes.add(r);
+        }
+      }
+    }
+
+    // Fallback to structured formVariableItems if preMessage had no explicit line-status clause
+    if (!matchedClauseStatus && formLines.length > 0 && formStatus) {
+      const isResuming = RESUMING_RE.test(formStatus);
+      const isSuspended = !isResuming && SUSPENDED_RE.test(formStatus);
+      const isDelayed = DELAYED_RE.test(formStatus);
+      if (isSuspended) {
+        incidentHasSuspension = true;
+        for (const r of formLines) routeState.set(r, 'suspended');
+      } else if (isResuming) {
+        if (isDelayed) incidentHasDelay = true;
+        const next: PathLineState = isDelayed ? 'delayed' : 'normal';
+        for (const r of formLines) routeState.set(r, next);
+      } else if (isDelayed) {
+        incidentHasDelay = true;
+        for (const r of formLines) routeState.set(r, 'delayed');
+      }
+    }
+
+    if (alertRoutes.size === 0 && stationSet.size === 0) {
+      for (const r of ALL_PATH_ROUTES) alertRoutes.add(r);
+    }
+
+    const idStamp = String(inc.ModifiedDate ?? inc.CreatedDate ?? i);
+    alerts.push({
+      id: `path-alert-${idStamp}-${i}`,
+      header,
+      description,
+      routes: Array.from(alertRoutes),
+      stations: Array.from(stationSet),
+      effect: incidentHasSuspension
+        ? 'NO_SERVICE'
+        : incidentHasDelay
+          ? 'SIGNIFICANT_DELAYS'
+          : 'OTHER_EFFECT',
+    });
+  }
+
+  const suspendedRoutes = new Set<string>();
+  for (const [routeId, state] of routeState.entries()) {
+    if (state === 'suspended') suspendedRoutes.add(routeId);
+  }
+
+  // Return newest alerts first for display
+  alerts.reverse();
+  return { alerts, suspendedRoutes };
+}
+
+let cachedPathAlerts: { updatedAt: number; data: ParsedPathAlerts } = {
+  updatedAt: 0,
+  data: { alerts: [], suspendedRoutes: new Set() },
+};
+
+async function fetchPathAlerts(nowMs: number): Promise<ParsedPathAlerts> {
+  if (nowMs - cachedPathAlerts.updatedAt < PATH_ALERTS_TTL_MS) {
+    return cachedPathAlerts.data;
+  }
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 6000);
+  try {
+    const res = await fetch(PATH_ALERTS_URL, { signal: controller.signal });
+    if (!res.ok) {
+      return nowMs - cachedPathAlerts.updatedAt < PATH_ALERTS_STALE_MAX_MS
+        ? cachedPathAlerts.data
+        : { alerts: [], suspendedRoutes: new Set() };
+    }
+    const parsed = parsePathAlertsResponse(await res.json());
+    cachedPathAlerts = { updatedAt: nowMs, data: parsed };
+    return parsed;
+  } catch {
+    return nowMs - cachedPathAlerts.updatedAt < PATH_ALERTS_STALE_MAX_MS
+      ? cachedPathAlerts.data
+      : { alerts: [], suspendedRoutes: new Set() };
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
 export interface PathLiveResult {
   healthy: boolean;
   arrivalsByStation: Map<string, ArrivalItem[]>;
   trains: LiveTrain[];
   trips: LiveTripSchedule[];
+  alerts: ServiceAlert[];
+  suspendedRoutes: string[];
 }
 
 export async function fetchLivePathData(staticData: StaticSubwayData): Promise<PathLiveResult> {
   const arrivalsByStation = new Map<string, ArrivalItem[]>();
   const trains: LiveTrain[] = [];
   const trips: LiveTripSchedule[] = [];
+  const nowMs = Date.now();
 
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), 8000);
 
+  const alertsPromise = fetchPathAlerts(nowMs);
+
   try {
-    const res = await fetch(PATH_PROXY_URL, { signal: controller.signal });
+    const [res, pathAlerts] = await Promise.all([
+      fetch(PATH_PROXY_URL, { signal: controller.signal }),
+      alertsPromise,
+    ]);
+    const suspendedSet = pathAlerts.suspendedRoutes;
+    const suspendedRoutes = Array.from(suspendedSet);
     if (!res.ok) {
-      return { healthy: false, arrivalsByStation, trains, trips };
+      return {
+        healthy: false,
+        arrivalsByStation,
+        trains,
+        trips,
+        alerts: pathAlerts.alerts,
+        suspendedRoutes,
+      };
     }
     const json = (await res.json()) as RidePathResponse;
     const nowSec = Math.floor(Date.now() / 1000);
@@ -323,12 +595,22 @@ export async function fetchLivePathData(staticData: StaticSubwayData): Promise<P
           const rawSec = Number(msg.secondsToArrival);
           if (!Number.isFinite(rawSec)) continue;
 
-          // Compute exact epoch arrival timestamp anchored to lastUpdated when available
+          // Compute exact epoch arrival timestamp anchored to lastUpdated when available;
+          // drop stale/expired messages instead of clamping them to "Due" indefinitely.
           const updatedMs = Date.parse(msg.lastUpdated);
-          const baseSec = Number.isFinite(updatedMs) ? Math.floor(updatedMs / 1000) : nowSec;
-          const arrTime = Math.max(nowSec, baseSec + rawSec);
+          const hasUpdated = Number.isFinite(updatedMs);
+          const baseSec = hasUpdated ? Math.floor(updatedMs / 1000) : nowSec;
+          const rawArrTime = baseSec + rawSec;
+          if (
+            hasUpdated &&
+            (nowSec - baseSec > PATH_MSG_MAX_AGE_SEC || rawArrTime < nowSec - PATH_MSG_EXPIRED_SEC)
+          ) {
+            continue;
+          }
+          const arrTime = Math.max(nowSec, rawArrTime);
           const secsAway = Math.max(0, arrTime - nowSec);
           const routeId = mapPathColorToRouteId(msg.lineColor);
+          if (suspendedSet.has(routeId)) continue;
           const headSign = (msg.headSign || msg.target || 'PATH').trim();
           const viaHoboken =
             routeId === 'PATH_BLU_YEL' || headSign.toLowerCase().includes('via hoboken');
@@ -660,6 +942,7 @@ export async function fetchLivePathData(staticData: StaticSubwayData): Promise<P
     if (staticData.pathSchedule?.corridors.length) {
       const serviceDays = buildNycServiceDays(nowSec);
       for (const sc of staticData.pathSchedule.corridors) {
+        if (suspendedSet.has(sc.routeId)) continue;
         const originId = sc.stops[0];
         const targetId = sc.stops[sc.stops.length - 1];
         const key = `${sc.routeId}|${sc.dir}|${originId}|${targetId}`;
@@ -713,7 +996,7 @@ export async function fetchLivePathData(staticData: StaticSubwayData): Promise<P
     // service already covers the upcoming window.
     const fallbackHeadway = defaultPathHeadwaySec(nowSec * 1000);
     for (const [odKey, stat] of winnerByOd.entries()) {
-      if (coveredOdKeys.has(odKey)) continue;
+      if (coveredOdKeys.has(odKey) || suspendedSet.has(stat.routeId)) continue;
       const originId = `PATH_${stat.corridor.stops[0]}`;
       const targetId = `PATH_${stat.corridor.target}`;
       const key = `${stat.routeId}|${stat.corridor.dir}|${originId}|${targetId}`;
@@ -760,10 +1043,25 @@ export async function fetchLivePathData(staticData: StaticSubwayData): Promise<P
       }
     }
 
-    return { healthy: true, arrivalsByStation, trains, trips };
+    return {
+      healthy: true,
+      arrivalsByStation,
+      trains,
+      trips,
+      alerts: pathAlerts.alerts,
+      suspendedRoutes,
+    };
   } catch (err) {
     console.warn('PATH live fetch failed (MTA feeds unaffected):', err);
-    return { healthy: false, arrivalsByStation, trains, trips };
+    const fallbackAlerts = await alertsPromise;
+    return {
+      healthy: false,
+      arrivalsByStation,
+      trains,
+      trips,
+      alerts: fallbackAlerts.alerts,
+      suspendedRoutes: Array.from(fallbackAlerts.suspendedRoutes),
+    };
   } finally {
     window.clearTimeout(timer);
   }

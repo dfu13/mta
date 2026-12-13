@@ -35,6 +35,7 @@ const ALERTS_TTL_MS = 60_000;
 export interface LiveClientSnapshot extends LiveFeedResponse {
   arrivalsByStation: Map<string, ArrivalItem[]>;
   trips: LiveTripSchedule[];
+  suspendedRoutes: string[];
 }
 
 let cachedAlerts: { updatedAt: number; alerts: ServiceAlert[] } = {
@@ -461,6 +462,9 @@ export async function fetchLiveMtaSnapshot(
     nextByStation[stId] = deduped.slice(0, 4);
   }
 
+  const combinedAlerts =
+    pathLive.alerts.length > 0 ? [...pathLive.alerts, ...alerts] : alerts;
+
   return {
     updatedAt: nowMs,
     feedsHealthy,
@@ -468,9 +472,10 @@ export async function fetchLiveMtaSnapshot(
     trainCount: trains.length,
     trains,
     nextByStation,
-    alerts,
+    alerts: combinedAlerts,
     arrivalsByStation,
     trips,
+    suspendedRoutes: pathLive.suspendedRoutes,
   };
 }
 
@@ -545,11 +550,17 @@ export function buildStationDepartures(
   const southbound = all.filter((a) => a.direction === 'S').slice(0, 24);
 
   const stationRouteSet = new Set(station.routes);
+  if (stationRouteSet.has('PATH_BLU') || stationRouteSet.has('PATH_YEL')) {
+    stationRouteSet.add('PATH_BLU_YEL');
+  }
   const relevantAlerts = live.alerts.filter(
     (al) =>
       al.stations.includes(station.id) ||
       al.routes.some((r) => stationRouteSet.has(r))
   );
+
+  const suspendedSet = new Set(live.suspendedRoutes);
+  const suspendedRoutes = station.routes.filter((r) => suspendedSet.has(r));
 
   const approachingTrains = live.trains.filter(
     (t) =>
@@ -564,5 +575,6 @@ export function buildStationDepartures(
     southbound,
     alerts: relevantAlerts.slice(0, 6),
     approachingTrains: approachingTrains.slice(0, 20),
+    suspendedRoutes,
   };
 }
