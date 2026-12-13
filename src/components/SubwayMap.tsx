@@ -121,7 +121,7 @@ function buildTrainsGeoJson(
   activeLineFilter: string | null,
   selectedTrainId: string | null,
   nowSec: number,
-  segments?: Record<string, [number, number][]>
+  staticData?: StaticSubwayData | null
 ) {
   const filtered = activeLineFilter
     ? trains.filter((t) => routeMatchesFilter(t.routeId, activeLineFilter))
@@ -130,7 +130,7 @@ function buildTrainsGeoJson(
   return {
     type: 'FeatureCollection' as const,
     features: filtered.map((t) => {
-      const pose = interpolateTrainPose(t, nowSec, segments);
+      const pose = interpolateTrainPose(t, nowSec, staticData);
       const spriteKey = ROUTE_COLORS[t.routeId] ? `train-${t.routeId}` : 'train-S';
       return {
         type: 'Feature' as const,
@@ -171,8 +171,8 @@ export function SubwayMap({
   const trainsRef = useRef<LiveTrain[]>(trains);
   trainsRef.current = trains;
 
-  const segmentsRef = useRef<Record<string, [number, number][]> | undefined>(staticData?.segments);
-  segmentsRef.current = staticData?.segments;
+  const staticDataRef = useRef<StaticSubwayData | null>(staticData);
+  staticDataRef.current = staticData;
 
   const activeFilterRef = useRef<string | null>(activeLineFilter);
   activeFilterRef.current = activeLineFilter;
@@ -665,7 +665,7 @@ export function SubwayMap({
           activeFilterRef.current,
           selectedTrainIdRef.current,
           Date.now() / 1000,
-          segmentsRef.current
+          staticDataRef.current
         )
       );
     };

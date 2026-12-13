@@ -1,4 +1,4 @@
-import type { LiveTrain, RouteMeta } from '../types';
+import type { LiveTrain, RouteMeta, StaticSubwayData } from '../types';
 
 export const ROUTE_COLORS: Record<string, { bg: string; fg: string; label: string }> = {
   '1': { bg: '#D82233', fg: '#FFFFFF', label: '1' },
@@ -205,10 +205,441 @@ export function sampleAlongPolyline(
   };
 }
 
+interface TrackEdge {
+  to: number;
+  distM: number;
+  routes: Set<string>;
+}
+
+interface TrackSeg {
+  system: 'MTA' | 'PATH';
+  u: number;
+  v: number;
+  ax: number;
+  ay: number;
+  bx: number;
+  by: number;
+  lenM: number;
+  routes: Set<string>;
+}
+
+interface TrackGraph {
+  nodes: [number, number][];
+  adj: TrackEdge[][];
+  segs: TrackSeg[];
+  stationStopIds: Map<string, string[]>;
+  cache: Map<string, { pts: [number, number][]; reverse: boolean } | null>;
+}
+
+const trackGraphCache = new WeakMap<StaticSubwayData, TrackGraph>();
+
+function approxMeters(lon1: number, lat1: number, lon2: number, lat2: number): number {
+  const cosLat = Math.cos(((lat1 + lat2) * 0.5 * Math.PI) / 180);
+  return Math.hypot((lon2 - lon1) * cosLat, lat2 - lat1) * 111320;
+}
+
+function baseRouteId(routeId?: string): string | null {
+  if (!routeId) return null;
+  if (routeId === '6X') return '6';
+  if (routeId === '7X') return '7';
+  if (routeId === 'FX') return 'F';
+  return routeId;
+}
+
+function getTrackGraph(staticData: StaticSubwayData): TrackGraph {
+  const existing = trackGraphCache.get(staticData);
+  if (existing) return existing;
+
+  const nodes: [number, number][] = [];
+  const adj: TrackEdge[][] = [];
+  const segs: TrackSeg[] = [];
+  const nodeByKey = new Map<string, number>();
+  const endpointsBySystem: Record<'MTA' | 'PATH', number[]> = { MTA: [], PATH: [] };
+  const endpointSet = new Set<number>();
+
+  const getNode = (system: 'MTA' | 'PATH', lon: number, lat: number): number => {
+    const key = `${system}:${lon.toFixed(5)},${lat.toFixed(5)}`;
+    const found = nodeByKey.get(key);
+    if (found !== undefined) return found;
+    const idx = nodes.length;
+    nodes.push([lon, lat]);
+    adj.push([]);
+    nodeByKey.set(key, idx);
+    return idx;
+  };
+
+  for (const ft of staticData.lines.features) {
+    const system: 'MTA' | 'PATH' = ft.properties.system === 'PATH' ? 'PATH' : 'MTA';
+    const routes = new Set<string>(ft.properties.routes ?? [ft.properties.routeId]);
+    const cs = ft.geometry.coordinates;
+    if (cs.length < 2) continue;
+
+    for (let i = 0; i < cs.length - 1; i++) {
+      const [ax, ay] = cs[i];
+      const [bx, by] = cs[i + 1];
+      const lenM = approxMeters(ax, ay, bx, by);
+      if (lenM < 0.2) continue;
+      const u = getNode(system, ax, ay);
+      const v = getNode(system, bx, by);
+      if (u === v) continue;
+      adj[u].push({ to: v, distM: lenM, routes });
+      adj[v].push({ to: u, distM: lenM, routes });
+      segs.push({ system, u, v, ax, ay, bx, by, lenM, routes });
+    }
+
+    const first = getNode(system, cs[0][0], cs[0][1]);
+    const last = getNode(system, cs[cs.length - 1][0], cs[cs.length - 1][1]);
+    for (const ep of [first, last]) {
+      if (!endpointSet.has(ep)) {
+        endpointSet.add(ep);
+        endpointsBySystem[system].push(ep);
+      }
+    }
+  }
+
+  // Bridge tiny rounding gaps (<= 8m) between feature endpoints of the same system
+  const emptyRoutes = new Set<string>();
+  for (const system of ['MTA', 'PATH'] as const) {
+    const eps = endpointsBySystem[system];
+    for (let i = 0; i < eps.length; i++) {
+      const a = eps[i];
+      const [ax, ay] = nodes[a];
+      for (let j = i + 1; j < eps.length; j++) {
+        const b = eps[j];
+        const [bx, by] = nodes[b];
+        if (Math.abs(ax - bx) > 0.00015 || Math.abs(ay - by) > 0.00015) continue;
+        const d = approxMeters(ax, ay, bx, by);
+        if (d <= 8) {
+          adj[a].push({ to: b, distM: d, routes: emptyRoutes });
+          adj[b].push({ to: a, distM: d, routes: emptyRoutes });
+        }
+      }
+    }
+  }
+
+  const stationStopIds = new Map<string, string[]>();
+  for (const st of staticData.stations) {
+    stationStopIds.set(st.id, st.stopIds);
+  }
+
+  const graph: TrackGraph = { nodes, adj, segs, stationStopIds, cache: new Map() };
+  trackGraphCache.set(staticData, graph);
+  return graph;
+}
+
+interface SegProjection {
+  segIdx: number;
+  seg: TrackSeg;
+  t: number;
+  distM: number;
+  pt: [number, number];
+}
+
+function projectOntoTracks(
+  graph: TrackGraph,
+  system: 'MTA' | 'PATH',
+  lon: number,
+  lat: number,
+  maxDistM = 140
+): SegProjection[] {
+  const cosLat = Math.cos((lat * Math.PI) / 180);
+  const hits: SegProjection[] = [];
+  for (let i = 0; i < graph.segs.length; i++) {
+    const s = graph.segs[i];
+    if (s.system !== system) continue;
+    const dx = (s.bx - s.ax) * cosLat;
+    const dy = s.by - s.ay;
+    const vx = (lon - s.ax) * cosLat;
+    const vy = lat - s.ay;
+    const l2 = dx * dx + dy * dy;
+    const t = l2 <= 1e-18 ? 0 : Math.max(0, Math.min(1, (vx * dx + vy * dy) / l2));
+    const ex = vx - t * dx;
+    const ey = vy - t * dy;
+    const distM = Math.hypot(ex, ey) * 111320;
+    if (distM <= maxDistM) {
+      hits.push({
+        segIdx: i,
+        seg: s,
+        t,
+        distM,
+        pt: [s.ax + (s.bx - s.ax) * t, s.ay + (s.by - s.ay) * t],
+      });
+    }
+  }
+  hits.sort((a, b) => a.distM - b.distM);
+  return hits.slice(0, 8);
+}
+
+function findPolylineOnTrackGraph(
+  graph: TrackGraph,
+  system: 'MTA' | 'PATH',
+  routeId: string | undefined,
+  prevLon: number,
+  prevLat: number,
+  nextLon: number,
+  nextLat: number
+): [number, number][] | null {
+  const straightM = approxMeters(prevLon, prevLat, nextLon, nextLat);
+  if (straightM < 30) return null;
+
+  const starts = projectOntoTracks(graph, system, prevLon, prevLat);
+  const ends = projectOntoTracks(graph, system, nextLon, nextLat);
+  if (starts.length === 0 || ends.length === 0) return null;
+
+  // Fast path: both stops lie on the exact same straight segment
+  if (starts[0].segIdx === ends[0].segIdx && starts[0].distM <= 25 && ends[0].distM <= 25) {
+    return [starts[0].pt, ends[0].pt];
+  }
+
+  const baseRt = baseRouteId(routeId);
+  const edgeMult = (routes: Set<string>) =>
+    (routeId && routes.has(routeId)) || (baseRt && routes.has(baseRt)) ? 1.0 : 1.08;
+
+  // Check if any start/end pair shares the same segment directly
+  let bestSameSegCost = Number.POSITIVE_INFINITY;
+  let bestSameSeg: [number, number][] | null = null;
+  for (const sp of starts) {
+    for (const ep of ends) {
+      if (sp.segIdx === ep.segIdx) {
+        const c = sp.distM + ep.distM + Math.abs(ep.t - sp.t) * sp.seg.lenM * edgeMult(sp.seg.routes);
+        if (c < bestSameSegCost) {
+          bestSameSegCost = c;
+          bestSameSeg = [sp.pt, ep.pt];
+        }
+      }
+    }
+  }
+
+  const n = graph.nodes.length;
+  const dist = new Float64Array(n);
+  dist.fill(Number.POSITIVE_INFINITY);
+  const parent = new Int32Array(n);
+  parent.fill(-1);
+  const startOf = new Int32Array(n);
+  startOf.fill(-1);
+
+  // Map node -> cheapest (cost, endProjIdx) to reach destination
+  const endEdges = new Map<number, { cost: number; endIdx: number }>();
+  for (let ei = 0; ei < ends.length; ei++) {
+    const ep = ends[ei];
+    const m = edgeMult(ep.seg.routes);
+    const cu = ep.distM + ep.t * ep.seg.lenM * m;
+    const cv = ep.distM + (1 - ep.t) * ep.seg.lenM * m;
+    const pu = endEdges.get(ep.seg.u);
+    if (!pu || cu < pu.cost) endEdges.set(ep.seg.u, { cost: cu, endIdx: ei });
+    const pv = endEdges.get(ep.seg.v);
+    if (!pv || cv < pv.cost) endEdges.set(ep.seg.v, { cost: cv, endIdx: ei });
+  }
+
+  // Tiny binary min-heap of [cost, node]
+  const heapCost: number[] = [];
+  const heapNode: number[] = [];
+  const push = (c: number, u: number) => {
+    let i = heapCost.length;
+    heapCost.push(c);
+    heapNode.push(u);
+    while (i > 0) {
+      const p = (i - 1) >> 1;
+      if (heapCost[p] <= heapCost[i]) break;
+      [heapCost[p], heapCost[i]] = [heapCost[i], heapCost[p]];
+      [heapNode[p], heapNode[i]] = [heapNode[i], heapNode[p]];
+      i = p;
+    }
+  };
+  const pop = (): [number, number] => {
+    const c = heapCost[0];
+    const u = heapNode[0];
+    const lc = heapCost.pop()!;
+    const lu = heapNode.pop()!;
+    if (heapCost.length > 0) {
+      heapCost[0] = lc;
+      heapNode[0] = lu;
+      let i = 0;
+      const len = heapCost.length;
+      while (true) {
+        const l = (i << 1) + 1;
+        const r = l + 1;
+        let sm = i;
+        if (l < len && heapCost[l] < heapCost[sm]) sm = l;
+        if (r < len && heapCost[r] < heapCost[sm]) sm = r;
+        if (sm === i) break;
+        [heapCost[i], heapCost[sm]] = [heapCost[sm], heapCost[i]];
+        [heapNode[i], heapNode[sm]] = [heapNode[sm], heapNode[i]];
+        i = sm;
+      }
+    }
+    return [c, u];
+  };
+
+  for (let si = 0; si < starts.length; si++) {
+    const sp = starts[si];
+    const m = edgeMult(sp.seg.routes);
+    const cu = sp.distM + sp.t * sp.seg.lenM * m;
+    const cv = sp.distM + (1 - sp.t) * sp.seg.lenM * m;
+    if (cu < dist[sp.seg.u]) {
+      dist[sp.seg.u] = cu;
+      parent[sp.seg.u] = -1;
+      startOf[sp.seg.u] = si;
+      push(cu, sp.seg.u);
+    }
+    if (cv < dist[sp.seg.v]) {
+      dist[sp.seg.v] = cv;
+      parent[sp.seg.v] = -1;
+      startOf[sp.seg.v] = si;
+      push(cv, sp.seg.v);
+    }
+  }
+
+  const maxCost = Math.max(straightM * 2.6, straightM + 900);
+  let bestTotal = bestSameSegCost;
+  let bestEndNode = -1;
+  let bestEndIdx = -1;
+
+  while (heapCost.length > 0) {
+    const [d, u] = pop();
+    if (d !== dist[u]) continue;
+    if (d >= bestTotal || d > maxCost) break;
+
+    const ee = endEdges.get(u);
+    if (ee && d + ee.cost < bestTotal) {
+      bestTotal = d + ee.cost;
+      bestEndNode = u;
+      bestEndIdx = ee.endIdx;
+    }
+
+    for (const edge of graph.adj[u]) {
+      const nd = d + edge.distM * edgeMult(edge.routes);
+      if (nd < dist[edge.to] && nd < bestTotal && nd <= maxCost) {
+        dist[edge.to] = nd;
+        parent[edge.to] = u;
+        startOf[edge.to] = startOf[u];
+        push(nd, edge.to);
+      }
+    }
+  }
+
+  if (bestEndNode === -1) return bestSameSeg;
+
+  const chain: number[] = [];
+  let cur = bestEndNode;
+  while (cur !== -1) {
+    chain.push(cur);
+    cur = parent[cur];
+  }
+  chain.reverse();
+
+  const raw: [number, number][] = [starts[startOf[bestEndNode]].pt];
+  for (const nid of chain) raw.push(graph.nodes[nid]);
+  raw.push(ends[bestEndIdx].pt);
+
+  const out: [number, number][] = [raw[0]];
+  for (let i = 1; i < raw.length; i++) {
+    const prev = out[out.length - 1];
+    if (approxMeters(prev[0], prev[1], raw[i][0], raw[i][1]) >= 0.5) {
+      out.push(raw[i]);
+    }
+  }
+  return out.length >= 2 ? out : null;
+}
+
+/**
+ * Resolves the track polyline between two parent stops:
+ *  1. Direct precomputed GTFS segment lookup (O(1))
+ *  2. Same-station-complex segment lookup (handles cross-level reroutes like E on A32 -> D21)
+ *  3. Cached shortest path along rendered track lines (handles skipped stops like 219 -> 221)
+ */
+export function resolveTrackPolyline(
+  prevParentId: string,
+  nextParentId: string,
+  prevLon: number,
+  prevLat: number,
+  nextLon: number,
+  nextLat: number,
+  staticData?: StaticSubwayData | null,
+  routeId?: string
+): { pts: [number, number][]; reverse: boolean } | null {
+  if (!staticData || !prevParentId || !nextParentId) return null;
+  const { segments, stops } = staticData;
+
+  const fKey = `${prevParentId}|${nextParentId}`;
+  if (segments[fKey]) return { pts: segments[fKey], reverse: false };
+  const rKey = `${nextParentId}|${prevParentId}`;
+  if (segments[rKey]) return { pts: segments[rKey], reverse: true };
+
+  const graph = getTrackGraph(staticData);
+  const cacheKey = `${fKey}|${routeId ?? ''}`;
+  if (graph.cache.has(cacheKey)) {
+    return graph.cache.get(cacheKey) ?? null;
+  }
+
+  // Try sibling stopIds within the same merged station complexes (e.g. A32 <-> D20 at W 4 St)
+  const prevStationId = stops[prevParentId]?.stationId;
+  const nextStationId = stops[nextParentId]?.stationId;
+  if (prevStationId && nextStationId && prevStationId !== nextStationId) {
+    const prevSibs = graph.stationStopIds.get(prevStationId) ?? [prevParentId];
+    const nextSibs = graph.stationStopIds.get(nextStationId) ?? [nextParentId];
+    for (const p1 of prevSibs) {
+      for (const p2 of nextSibs) {
+        const fk = `${p1}|${p2}`;
+        if (segments[fk]) {
+          const hit = { pts: segments[fk], reverse: false };
+          graph.cache.set(cacheKey, hit);
+          return hit;
+        }
+        const rk = `${p2}|${p1}`;
+        if (segments[rk]) {
+          const hit = { pts: segments[rk], reverse: true };
+          graph.cache.set(cacheKey, hit);
+          return hit;
+        }
+      }
+    }
+  }
+
+  const system: 'MTA' | 'PATH' =
+    routeId?.startsWith('PATH') || prevParentId.startsWith('PATH_') ? 'PATH' : 'MTA';
+  const poly = findPolylineOnTrackGraph(graph, system, routeId, prevLon, prevLat, nextLon, nextLat);
+  const result = poly ? { pts: poly, reverse: false } : null;
+  graph.cache.set(cacheKey, result);
+  return result;
+}
+
+export function sampleTrackBetweenStops(
+  prevParentId: string,
+  nextParentId: string,
+  prevLon: number,
+  prevLat: number,
+  nextLon: number,
+  nextLat: number,
+  t: number,
+  staticData?: StaticSubwayData | null,
+  routeId?: string
+): { coords: [number, number]; bearing: number } {
+  const resolved = resolveTrackPolyline(
+    prevParentId,
+    nextParentId,
+    prevLon,
+    prevLat,
+    nextLon,
+    nextLat,
+    staticData,
+    routeId
+  );
+  if (resolved) {
+    return sampleAlongPolyline(resolved.pts, t, resolved.reverse);
+  }
+  const lat = prevLat + (nextLat - prevLat) * t;
+  const lon = prevLon + (nextLon - prevLon) * t;
+  return {
+    coords: [lon, lat],
+    bearing: Math.round(computeGeoBearing(prevLat, prevLon, nextLat, nextLon)),
+  };
+}
+
 export function interpolateTrainPose(
   train: LiveTrain,
   nowSec: number,
-  segments?: Record<string, [number, number][]>
+  staticData?: StaticSubwayData | null
 ): { coords: [number, number]; bearing: number } {
   if (
     train.status === 'STOPPED_AT' ||
@@ -225,24 +656,17 @@ export function interpolateTrainPose(
     t = Math.max(t, 0.86);
   }
 
-  // Look up exact curved track polyline between prevParentId and nextParentId
-  if (segments && train.prevParentId && train.nextParentId) {
-    const forwardKey = `${train.prevParentId}|${train.nextParentId}`;
-    const reverseKey = `${train.nextParentId}|${train.prevParentId}`;
-    if (segments[forwardKey]) {
-      return sampleAlongPolyline(segments[forwardKey], t, false);
-    }
-    if (segments[reverseKey]) {
-      return sampleAlongPolyline(segments[reverseKey], t, true);
-    }
-  }
-
-  const lat = train.prevLat + (train.nextLat - train.prevLat) * t;
-  const lon = train.prevLon + (train.nextLon - train.prevLon) * t;
-  return {
-    coords: [lon, lat],
-    bearing: Math.round(computeGeoBearing(train.prevLat, train.prevLon, train.nextLat, train.nextLon)),
-  };
+  return sampleTrackBetweenStops(
+    train.prevParentId,
+    train.nextParentId,
+    train.prevLon,
+    train.prevLat,
+    train.nextLon,
+    train.nextLat,
+    t,
+    staticData,
+    train.routeId
+  );
 }
 
 /**

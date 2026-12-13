@@ -11,7 +11,7 @@ import type {
   TrainStatus,
 } from '../types';
 import { decodeGtfsRtFeed } from '../utils/gtfsRtDecoder';
-import { computeGeoBearing, sampleAlongPolyline } from '../utils/transit';
+import { computeGeoBearing, sampleTrackBetweenStops } from '../utils/transit';
 import { fetchLivePathData } from './pathClient';
 
 const FEED_NAMES = [
@@ -175,7 +175,6 @@ export async function fetchLiveMtaSnapshot(
 ): Promise<LiveClientSnapshot> {
   const nowMs = Date.now();
   const nowSec = Math.floor(nowMs / 1000);
-  const segments = staticData.segments;
 
   const [buffers, alerts, pathLive] = await Promise.all([
     Promise.all(FEED_NAMES.map((name) => fetchFeedBuffer(name))),
@@ -369,23 +368,20 @@ export async function fetchLiveMtaSnapshot(
             let frac = clamp((nowSec - depTime) / span, 0.06, 0.94);
             if (status === 'INCOMING_AT') frac = Math.max(frac, 0.86);
 
-            const fKey = `${prevParentId}|${nextParentId}`;
-            const rKey = `${nextParentId}|${prevParentId}`;
-            if (segments[fKey]) {
-              const pose = sampleAlongPolyline(segments[fKey], frac, false);
-              lon = pose.coords[0];
-              lat = pose.coords[1];
-              bearing = pose.bearing;
-            } else if (segments[rKey]) {
-              const pose = sampleAlongPolyline(segments[rKey], frac, true);
-              lon = pose.coords[0];
-              lat = pose.coords[1];
-              bearing = pose.bearing;
-            } else {
-              lat = prevLat + (nextLat - prevLat) * frac;
-              lon = prevLon + (nextLon - prevLon) * frac;
-              bearing = computeGeoBearing(prevLat, prevLon, nextLat, nextLon);
-            }
+            const pose = sampleTrackBetweenStops(
+              prevParentId,
+              nextParentId,
+              prevLon,
+              prevLat,
+              nextLon,
+              nextLat,
+              frac,
+              staticData,
+              routeId
+            );
+            lon = pose.coords[0];
+            lat = pose.coords[1];
+            bearing = pose.bearing;
           }
         } else {
           const afterSt = stopTimes[1];

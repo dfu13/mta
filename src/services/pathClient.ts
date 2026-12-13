@@ -6,7 +6,7 @@ import type {
   StaticSubwayData,
   TrainStatus,
 } from '../types';
-import { computeGeoBearing, sampleAlongPolyline } from '../utils/transit';
+import { computeGeoBearing, sampleTrackBetweenStops } from '../utils/transit';
 
 const PATH_PROXY_URL = 'https://path-proxy.dfu-lfhs.workers.dev/';
 
@@ -239,7 +239,6 @@ export async function fetchLivePathData(staticData: StaticSubwayData): Promise<P
     }
 
     // Estimate active PATH train locations along curved tracks from consecutive station countdowns
-    const segments = staticData.segments;
     const emittedTrainKeys = new Set<string>();
 
     for (const corridor of PATH_CORRIDORS) {
@@ -294,22 +293,20 @@ export async function fetchLivePathData(staticData: StaticSubwayData): Promise<P
           let bearing = computeGeoBearing(prevStop.lat, prevStop.lon, nextStop.lat, nextStop.lon);
 
           if (status !== 'STOPPED_AT') {
-            const fKey = `${prevId}|${nextId}`;
-            const rKey = `${nextId}|${prevId}`;
-            if (segments[fKey]) {
-              const pose = sampleAlongPolyline(segments[fKey], frac, false);
-              lon = pose.coords[0];
-              lat = pose.coords[1];
-              bearing = pose.bearing;
-            } else if (segments[rKey]) {
-              const pose = sampleAlongPolyline(segments[rKey], frac, true);
-              lon = pose.coords[0];
-              lat = pose.coords[1];
-              bearing = pose.bearing;
-            } else {
-              lat = prevStop.lat + (nextStop.lat - prevStop.lat) * frac;
-              lon = prevStop.lon + (nextStop.lon - prevStop.lon) * frac;
-            }
+            const pose = sampleTrackBetweenStops(
+              prevId,
+              nextId,
+              prevStop.lon,
+              prevStop.lat,
+              nextStop.lon,
+              nextStop.lat,
+              frac,
+              staticData,
+              nm.routeId
+            );
+            lon = pose.coords[0];
+            lat = pose.coords[1];
+            bearing = pose.bearing;
           }
 
           // Build upcoming stops list for TrainInspector
