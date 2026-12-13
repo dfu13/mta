@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Compass,
+  Filter,
   LocateFixed,
-  Navigation,
+  Map as MapIcon,
   RefreshCw,
   Search,
   Star,
@@ -27,7 +28,7 @@ import {
 } from './utils/transit';
 
 const FAVORITES_STORAGE_KEY = 'mta_davidrayfu_favorites_v1';
-const FEATURED_HUB_IDS = ['127', '635', 'D17', '631', '229', '235', 'L08', '710'];
+const FEATURED_HUB_IDS = ['127', 'A31', '132', '635', 'D17', '631', '229', '235'];
 const MIDTOWN_DEMO_LOC: UserLocation = {
   lat: 40.7505,
   lon: -73.9877,
@@ -62,18 +63,19 @@ export function App() {
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
+  // 2 Clean Primary Tabs: 'map' (Map View) and 'stops' (Favorites & Nearby View)
+  const [activeView, setActiveView] = useState<'map' | 'stops'>('map');
   const [selectedStationId, setSelectedStationId] = useState<string | null>(() =>
     restoreSpaRedirectAndReadStation()
   );
   const [selectedTrainId, setSelectedTrainId] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<'explore' | 'favorites'>('explore');
   const [activeLineFilter, setActiveLineFilter] = useState<string | null>(null);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [mobileCollapsed, setMobileCollapsed] = useState(false);
+  const [lineFilterOpen, setLineFilterOpen] = useState(false);
+
+  const [mapSearchQuery, setMapSearchQuery] = useState('');
+  const [stopsSearchQuery, setStopsSearchQuery] = useState('');
 
   const [favoriteIdsList, setFavoriteIdsList] = useState<string[]>(() => loadFavorites());
-  const favoriteIds = useMemo(() => new Set(favoriteIdsList), [favoriteIdsList]);
-
   const [userLocation, setUserLocation] = useState<UserLocation | null>(null);
   const [geoState, setGeoState] = useState<'idle' | 'locating' | 'granted' | 'denied' | 'outside'>('idle');
   const [flyRequest, setFlyRequest] = useState<{
@@ -85,7 +87,39 @@ export function App() {
 
   const watchIdRef = useRef<number | null>(null);
 
-  // Persist favorites in localStorage
+  // Resolve any legacy parent stop ID (e.g., L01 or A27) to its merged complex stationId
+  const resolveStationId = useCallback(
+    (rawId: string): string => {
+      if (!staticData) return rawId;
+      if (staticData.stations.some((s) => s.id === rawId)) return rawId;
+      return staticData.stops[rawId]?.stationId ?? rawId;
+    },
+    [staticData]
+  );
+
+  // Migrate legacy favorite IDs once staticData loads so combined complexes stay deduplicated
+  useEffect(() => {
+    if (!staticData) return;
+    setFavoriteIdsList((prev) => {
+      const migrated = Array.from(new Set(prev.map((id) => resolveStationId(id))));
+      if (
+        migrated.length === prev.length &&
+        migrated.every((id, idx) => id === prev[idx])
+      ) {
+        return prev;
+      }
+      return migrated;
+    });
+    if (selectedStationId) {
+      const resolved = resolveStationId(selectedStationId);
+      if (resolved !== selectedStationId) {
+        setSelectedStationId(resolved);
+      }
+    }
+  }, [staticData, resolveStationId, selectedStationId]);
+
+  const favoriteIds = useMemo(() => new Set(favoriteIdsList), [favoriteIdsList]);
+
   useEffect(() => {
     try {
       window.localStorage.setItem(FAVORITES_STORAGE_KEY, JSON.stringify(favoriteIdsList));
@@ -107,7 +141,7 @@ export function App() {
       .catch((err) => console.error('Failed to load static GTFS data:', err));
   }, []);
 
-  // Fetch live MTA GTFS-RT v2 feeds directly in the browser and poll every 15s
+  // Fetch live MTA GTFS-RT v2 feeds directly in the browser every 15s
   const fetchLive = useCallback(
     async (manual = false) => {
       if (!staticData) return;
@@ -143,7 +177,6 @@ export function App() {
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
-  // Lookup maps
   const stationById = useMemo(() => {
     const map = new Map<string, Station>();
     for (const st of staticData?.stations ?? []) {
@@ -152,8 +185,10 @@ export function App() {
     return map;
   }, [staticData]);
 
-  // Update page title dynamically when viewing a stop
-  const selectedStation = selectedStationId ? stationById.get(selectedStationId) ?? null : null;
+  const selectedStation = selectedStationId
+    ? stationById.get(resolveStationId(selectedStationId)) ?? null
+    : null;
+
   useEffect(() => {
     if (selectedStation) {
       document.title = `${selectedStation.name} Live Trains — mta.davidrayfu.com`;
@@ -195,7 +230,6 @@ export function App() {
     );
   }, []);
 
-  // Request user location once on startup (silently if not granted)
   useEffect(() => {
     if ('geolocation' in navigator) {
       requestUserLocation(false);
@@ -208,12 +242,13 @@ export function App() {
   }, [requestUserLocation]);
 
   const handleSelectStation = useCallback(
-    (stationId: string) => {
+    (rawId: string) => {
+      const stationId = resolveStationId(rawId);
       const st = stationById.get(stationId);
       setSelectedStationId(stationId);
       setSelectedTrainId(null);
-      setMobileCollapsed(false);
-      setSearchQuery('');
+      setLineFilterOpen(false);
+      setMapSearchQuery('');
       const nextUrl = `/stop/${encodeURIComponent(stationId)}`;
       if (window.location.pathname !== nextUrl) {
         window.history.pushState({ stationId }, '', nextUrl);
@@ -222,21 +257,46 @@ export function App() {
         setFlyRequest({ lat: st.lat, lon: st.lon, zoom: 14.8, nonce: Date.now() });
       }
     },
-    [stationById]
+    [resolveStationId, stationById]
   );
 
-  const handleBackToMap = useCallback(() => {
+  const handleBackFromStop = useCallback(() => {
     setSelectedStationId(null);
     if (window.location.pathname !== '/') {
       window.history.pushState({}, '', '/');
     }
   }, []);
 
-  const handleToggleFavorite = useCallback((stationId: string) => {
-    setFavoriteIdsList((prev) =>
-      prev.includes(stationId) ? prev.filter((id) => id !== stationId) : [stationId, ...prev]
-    );
+  const handleSwitchTab = useCallback((view: 'map' | 'stops') => {
+    setActiveView(view);
+    setLineFilterOpen(false);
+    setSelectedStationId(null);
+    setSelectedTrainId(null);
+    if (window.location.pathname !== '/') {
+      window.history.pushState({}, '', '/');
+    }
   }, []);
+
+  const handleViewSelectedOnMap = useCallback(() => {
+    if (!selectedStation) return;
+    setActiveView('map');
+    setFlyRequest({
+      lat: selectedStation.lat,
+      lon: selectedStation.lon,
+      zoom: 15.2,
+      nonce: Date.now(),
+    });
+  }, [selectedStation]);
+
+  const handleToggleFavorite = useCallback(
+    (rawId: string) => {
+      const stationId = resolveStationId(rawId);
+      setFavoriteIdsList((prev) =>
+        prev.includes(stationId) ? prev.filter((id) => id !== stationId) : [stationId, ...prev]
+      );
+    },
+    [resolveStationId]
+  );
 
   const handleLocateFab = useCallback(() => {
     if (userLocation && isWithinNycMetro(userLocation.lat, userLocation.lon)) {
@@ -275,7 +335,6 @@ export function App() {
     return liveData.trains.find((t) => t.tripId === selectedTrainId) ?? null;
   }, [selectedTrainId, liveData]);
 
-  // Compute distance from user location for every station
   const distanceByStation = useMemo(() => {
     const map = new Map<string, number>();
     if (!userLocation || !staticData) return map;
@@ -285,52 +344,51 @@ export function App() {
     return map;
   }, [userLocation, staticData]);
 
-  // Search results
-  const searchResults = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q || !staticData) return [];
-    const tokens = q.split(/\s+/);
-    return staticData.stations
-      .filter((st) => {
-        const hay = `${st.name} ${st.borough} ${st.routes.join(' ')}`.toLowerCase();
-        return tokens.every((tok) => hay.includes(tok));
-      })
-      .sort((a, b) => {
-        const aExact = a.name.toLowerCase().startsWith(q) ? 0 : 1;
-        const bExact = b.name.toLowerCase().startsWith(q) ? 0 : 1;
-        if (aExact !== bExact) return aExact - bExact;
-        const da = distanceByStation.get(a.id) ?? 999;
-        const db = distanceByStation.get(b.id) ?? 999;
-        return da - db;
-      })
-      .slice(0, 24);
-  }, [searchQuery, staticData, distanceByStation]);
+  const filterStationsByQuery = useCallback(
+    (query: string, limit: number) => {
+      const q = query.trim().toLowerCase();
+      if (!q || !staticData) return [];
+      const tokens = q.split(/\s+/);
+      return staticData.stations
+        .filter((st) => {
+          const hay = `${st.name} ${st.borough} ${st.routes.join(' ')}`.toLowerCase();
+          return tokens.every((tok) => hay.includes(tok));
+        })
+        .sort((a, b) => {
+          const aExact = a.name.toLowerCase().startsWith(q) ? 0 : 1;
+          const bExact = b.name.toLowerCase().startsWith(q) ? 0 : 1;
+          if (aExact !== bExact) return aExact - bExact;
+          const da = distanceByStation.get(a.id) ?? 999;
+          const db = distanceByStation.get(b.id) ?? 999;
+          return da - db;
+        })
+        .slice(0, limit);
+    },
+    [staticData, distanceByStation]
+  );
 
-  // Nearby or Featured stations for Explore tab
-  const exploreStations = useMemo(() => {
+  const mapSearchResults = useMemo(
+    () => filterStationsByQuery(mapSearchQuery, 10),
+    [filterStationsByQuery, mapSearchQuery]
+  );
+
+  const stopsSearchResults = useMemo(
+    () => filterStationsByQuery(stopsSearchQuery, 30),
+    [filterStationsByQuery, stopsSearchQuery]
+  );
+
+  const nearbyStations = useMemo(() => {
     if (!staticData) return [];
-    let pool = staticData.stations;
-    if (activeLineFilter) {
-      pool = pool.filter((st) => st.routes.some((r) => routeMatchesFilter(r, activeLineFilter)));
-    }
-
     if (userLocation && isWithinNycMetro(userLocation.lat, userLocation.lon)) {
-      return [...pool]
+      return [...staticData.stations]
         .sort((a, b) => (distanceByStation.get(a.id) ?? 999) - (distanceByStation.get(b.id) ?? 999))
-        .slice(0, 14);
+        .slice(0, 16);
     }
-
-    if (activeLineFilter) {
-      return pool.slice(0, 18);
-    }
-
-    const featured = FEATURED_HUB_IDS.map((id) => stationById.get(id)).filter(
+    return FEATURED_HUB_IDS.map((id) => stationById.get(id)).filter(
       (s): s is Station => Boolean(s)
     );
-    return featured;
-  }, [staticData, activeLineFilter, userLocation, distanceByStation, stationById]);
+  }, [staticData, userLocation, distanceByStation, stationById]);
 
-  // Favorited stations list
   const favoriteStations = useMemo(
     () =>
       favoriteIdsList
@@ -349,11 +407,11 @@ export function App() {
 
   return (
     <main className="app-shell">
-      {/* Full-Viewport Interactive Subway Map */}
+      {/* Full-Viewport Interactive Map (stays mounted for instant tab switching) */}
       <SubwayMap
         staticData={staticData}
         trains={liveData?.trains ?? []}
-        selectedStationId={selectedStationId}
+        selectedStationId={selectedStation?.id ?? null}
         selectedTrainId={selectedTrainId}
         favoriteIds={favoriteIds}
         activeLineFilter={activeLineFilter}
@@ -363,35 +421,224 @@ export function App() {
         onSelectTrain={handleSelectTrain}
       />
 
-      {/* Map Floating Action Controls (Top-Right) */}
-      <div className="map-fab-stack">
-        <button
-          id="btn-locate-me"
-          type="button"
-          className={`map-fab ${geoState === 'granted' ? 'active' : ''}`}
-          onClick={handleLocateFab}
-          title="Center map on your current location"
-          aria-label="Center map on your current location"
-        >
-          <LocateFixed size={19} />
-        </button>
+      {/* Top Header Bar: Brand + Desktop 2-Tab Switcher + Map Controls */}
+      <header className="top-nav">
+        <div className="top-nav-left">
+          <div className="brand-pill">
+            <div className="brand-mark" aria-hidden="true">
+              M
+            </div>
+            <div className="brand-meta">
+              <h1 className="brand-title">mta.davidrayfu.com</h1>
+              <div className="brand-subtitle">
+                <span className={`live-dot ${updatedAgoSec && updatedAgoSec > 45 ? 'stale' : ''}`} />
+                {liveData ? (
+                  <span>
+                    {visibleTrainCount} live trains &middot;{' '}
+                    {updatedAgoSec !== null && updatedAgoSec < 3
+                      ? 'just now'
+                      : `${updatedAgoSec ?? 0}s ago`}
+                  </span>
+                ) : (
+                  <span>Connecting to MTA&hellip;</span>
+                )}
+              </div>
+            </div>
+          </div>
 
-        <button
-          id="btn-reset-nyc"
-          type="button"
-          className="map-fab"
-          onClick={() =>
-            setFlyRequest({ lat: 40.742, lon: -73.9845, zoom: 12.2, nonce: Date.now() })
-          }
-          title="Reset map to New York City"
-          aria-label="Reset map to New York City"
-        >
-          <Compass size={19} />
-        </button>
-      </div>
+          {/* Desktop 2-Tab Navigation */}
+          <nav className="desktop-tab-bar" aria-label="Main views">
+            <button
+              id="desktop-tab-map"
+              type="button"
+              className={`desktop-tab-btn ${activeView === 'map' ? 'active' : ''}`}
+              onClick={() => handleSwitchTab('map')}
+            >
+              <MapIcon size={15} />
+              <span>Map</span>
+            </button>
+            <button
+              id="desktop-tab-stops"
+              type="button"
+              className={`desktop-tab-btn ${activeView === 'stops' ? 'active' : ''}`}
+              onClick={() => handleSwitchTab('stops')}
+            >
+              <Star size={15} fill={favoriteStations.length > 0 ? 'currentColor' : 'none'} />
+              <span>Favorites &amp; Nearby</span>
+              {favoriteStations.length > 0 && (
+                <span className="tab-badge">{favoriteStations.length}</span>
+              )}
+            </button>
+          </nav>
+        </div>
 
-      {/* Selected Live Train Floating Inspector */}
-      {selectedTrain && (
+        {/* Right Controls: Quick Map Search, Line Filter, Refresh */}
+        <div className="map-controls-row">
+          {activeView === 'map' && (
+            <>
+              <div className="map-search-wrap">
+                <Search size={15} className="search-icon" />
+                <input
+                  id="map-search-input"
+                  type="text"
+                  className="map-search-input"
+                  placeholder="Jump to station..."
+                  value={mapSearchQuery}
+                  onChange={(e) => setMapSearchQuery(e.target.value)}
+                  autoComplete="off"
+                />
+                {mapSearchQuery && (
+                  <button
+                    type="button"
+                    className="search-clear"
+                    onClick={() => setMapSearchQuery('')}
+                    aria-label="Clear search"
+                  >
+                    <X size={14} />
+                  </button>
+                )}
+
+                {mapSearchQuery.trim() && (
+                  <div className="map-search-dropdown">
+                    {mapSearchResults.length === 0 ? (
+                      <div style={{ padding: '12px', fontSize: 13, color: 'var(--ink-muted)' }}>
+                        No stations found
+                      </div>
+                    ) : (
+                      mapSearchResults.map((st) => (
+                        <button
+                          key={st.id}
+                          type="button"
+                          className="search-result-row"
+                          onClick={() => handleSelectStation(st.id)}
+                        >
+                          <div style={{ minWidth: 0 }}>
+                            <div style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--ink-primary)' }}>
+                              {st.name}
+                            </div>
+                            <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
+                              {st.borough}
+                            </div>
+                          </div>
+                          <div className="station-card-bullets" style={{ justifyContent: 'flex-end' }}>
+                            {st.routes.slice(0, 6).map((r) => (
+                              <RouteBullet key={r} routeId={r} size="sm" />
+                            ))}
+                          </div>
+                        </button>
+                      ))
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <button
+                id="btn-line-filter"
+                type="button"
+                className={`filter-toggle-btn ${activeLineFilter || lineFilterOpen ? 'active' : ''}`}
+                onClick={() => setLineFilterOpen((o) => !o)}
+                aria-expanded={lineFilterOpen}
+              >
+                {activeLineFilter ? (
+                  <>
+                    <RouteBullet routeId={activeLineFilter} size="sm" />
+                    <span>Line</span>
+                  </>
+                ) : (
+                  <>
+                    <Filter size={15} />
+                    <span>Lines</span>
+                  </>
+                )}
+              </button>
+
+              {lineFilterOpen && (
+                <div className="line-filter-popover" id="line-filter-popover">
+                  <div className="section-head">
+                    <h2 className="section-label">Filter Live Map by Line</h2>
+                    {activeLineFilter && (
+                      <button
+                        id="btn-clear-line-filter"
+                        type="button"
+                        className="section-action"
+                        onClick={() => setActiveLineFilter(null)}
+                      >
+                        Show all
+                      </button>
+                    )}
+                  </div>
+                  <div className="line-filter-grid" role="group" aria-label="Filter subway lines">
+                    {FILTER_ROUTES.map((rid) => {
+                      const selected = activeLineFilter === rid;
+                      const dimmed = activeLineFilter !== null && !selected;
+                      return (
+                        <button
+                          key={rid}
+                          type="button"
+                          className={`line-chip-bullet ${selected ? 'selected' : ''} ${
+                            dimmed ? 'dimmed' : ''
+                          }`}
+                          onClick={() => {
+                            setActiveLineFilter(selected ? null : rid);
+                            setLineFilterOpen(false);
+                          }}
+                          aria-pressed={selected}
+                          title={`Filter map to ${rid === 'GS' ? 'Shuttle' : rid} line`}
+                        >
+                          <RouteBullet routeId={rid} size="md" />
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+
+          <button
+            id="btn-refresh-live"
+            type="button"
+            className={`icon-btn round ${isRefreshing ? 'spinning' : ''}`}
+            onClick={() => void fetchLive(true)}
+            title="Refresh live MTA data"
+            aria-label="Refresh live MTA data"
+          >
+            <RefreshCw size={16} />
+          </button>
+        </div>
+      </header>
+
+      {/* Map Floating Action Controls (Visible on Map View) */}
+      {activeView === 'map' && (
+        <div className="map-fab-stack">
+          <button
+            id="btn-locate-me"
+            type="button"
+            className={`map-fab ${geoState === 'granted' ? 'active' : ''}`}
+            onClick={handleLocateFab}
+            title="Center map on your current location"
+            aria-label="Center map on your current location"
+          >
+            <LocateFixed size={19} />
+          </button>
+
+          <button
+            id="btn-reset-nyc"
+            type="button"
+            className="map-fab"
+            onClick={() =>
+              setFlyRequest({ lat: 40.742, lon: -73.9845, zoom: 12.2, nonce: Date.now() })
+            }
+            title="Reset map to New York City"
+            aria-label="Reset map to New York City"
+          >
+            <Compass size={19} />
+          </button>
+        </div>
+      )}
+
+      {/* Selected Live Train Floating Inspector (Map View) */}
+      {activeView === 'map' && selectedTrain && !selectedStation && (
         <TrainInspector
           train={selectedTrain}
           nowMs={nowMs}
@@ -400,152 +647,54 @@ export function App() {
         />
       )}
 
-      {/* Floating Left Transit Rail / Bottom Sheet on Mobile */}
-      <aside
-        className={`side-panel ${selectedStation ? 'stop-open' : ''} ${
-          mobileCollapsed && !selectedStation ? 'collapsed' : ''
-        }`}
-        aria-label="MTA Subway Navigator"
-      >
-        <div
-          className="mobile-sheet-handle"
-          onClick={() => setMobileCollapsed((c) => !c)}
-          role="button"
-          tabIndex={0}
-          aria-label="Toggle station drawer height"
-        >
-          <div className="mobile-sheet-bar" />
-        </div>
-
-        {selectedStation ? (
-          <StopView
-            station={selectedStation}
-            allStationsById={stationById}
-            liveData={liveData}
-            isRefreshing={isRefreshing}
-            isFavorite={favoriteIds.has(selectedStation.id)}
-            userLocation={userLocation}
-            nowMs={nowMs}
-            onBack={handleBackToMap}
-            onRefresh={() => void fetchLive(true)}
-            onToggleFavorite={handleToggleFavorite}
-            onSelectStation={handleSelectStation}
-          />
-        ) : (
-          <>
-            {/* Brand Header */}
-            <header className="panel-header">
-              <div className="brand-group">
-                <div className="brand-mark" aria-hidden="true">
-                  M
-                </div>
-                <div className="brand-text">
-                  <h1 className="brand-title">mta.davidrayfu.com</h1>
-                  <div className="brand-subtitle">
-                    <span className={`live-dot ${updatedAgoSec && updatedAgoSec > 45 ? 'stale' : ''}`} />
-                    {liveData ? (
-                      <span>
-                        {visibleTrainCount} live trains &middot;{' '}
-                        {updatedAgoSec !== null && updatedAgoSec < 3
-                          ? 'just now'
-                          : `${updatedAgoSec ?? 0}s ago`}
-                      </span>
-                    ) : (
-                      <span>Connecting to MTA feeds&hellip;</span>
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              <div className="header-actions">
-                <button
-                  id="btn-refresh-live"
-                  type="button"
-                  className={`icon-btn ${isRefreshing ? 'spinning' : ''}`}
-                  onClick={() => void fetchLive(true)}
-                  title="Refresh live train locations"
-                  aria-label="Refresh live train locations"
-                >
-                  <RefreshCw size={15} />
-                </button>
-              </div>
-            </header>
-
-            {/* Instant Search */}
-            <div className="search-section">
-              <div className="search-input-wrap">
+      {/* TAB 2: Dedicated Favorites & Nearby View (Zero Drag Bugs on Android/iOS!) */}
+      {activeView === 'stops' && (
+        <section className="stops-page" id="favorites-nearby-view" aria-label="Favorites and Nearby Stops">
+          <div className="stops-page-scroll">
+            <div className="stops-page-inner">
+              {/* Search Bar */}
+              <div className="stops-search-bar">
                 <Search size={16} className="search-icon" />
                 <input
                   id="station-search-input"
                   type="text"
-                  className="search-input"
-                  placeholder="Search stations, boroughs, or lines..."
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
+                  className="stops-search-input"
+                  placeholder="Search stations or lines..."
+                  value={stopsSearchQuery}
+                  onChange={(e) => setStopsSearchQuery(e.target.value)}
                   autoComplete="off"
                 />
-                {searchQuery && (
+                {stopsSearchQuery && (
                   <button
                     type="button"
                     className="search-clear"
-                    onClick={() => setSearchQuery('')}
+                    onClick={() => setStopsSearchQuery('')}
                     aria-label="Clear search"
                   >
-                    <X size={14} />
+                    <X size={15} />
                   </button>
                 )}
               </div>
-            </div>
 
-            {/* Explore / Favorites Switcher */}
-            {!searchQuery.trim() && (
-              <nav className="panel-tabs" aria-label="Panel sections">
-                <button
-                  id="tab-explore"
-                  type="button"
-                  className={`panel-tab ${activeTab === 'explore' ? 'active' : ''}`}
-                  onClick={() => setActiveTab('explore')}
-                >
-                  <Navigation size={14} />
-                  <span>Explore</span>
-                </button>
-                <button
-                  id="tab-favorites"
-                  type="button"
-                  className={`panel-tab ${activeTab === 'favorites' ? 'active' : ''}`}
-                  onClick={() => setActiveTab('favorites')}
-                >
-                  <Star size={14} fill={favoriteStations.length > 0 ? 'currentColor' : 'none'} />
-                  <span>Favorites</span>
-                  {favoriteStations.length > 0 && (
-                    <span className="tab-badge">{favoriteStations.length}</span>
-                  )}
-                </button>
-              </nav>
-            )}
-
-            {/* Main Scrollable Area */}
-            <div className="panel-scroll">
-              {searchQuery.trim() ? (
-                <>
+              {stopsSearchQuery.trim() ? (
+                <div>
                   <div className="section-head">
                     <h2 className="section-label">
-                      Matching Stations ({searchResults.length})
+                      Matching Stations ({stopsSearchResults.length})
                     </h2>
                   </div>
-                  {searchResults.length === 0 ? (
-                    <div className="empty-state">
-                      <div className="empty-icon">
-                        <Search size={20} />
+                  {stopsSearchResults.length === 0 ? (
+                    <div className="empty-card">
+                      <div className="empty-card-icon">
+                        <Search size={18} />
                       </div>
-                      <h3 className="empty-title">No stations found</h3>
-                      <p className="empty-copy">
-                        Try searching by station name like &ldquo;Times Sq&rdquo;, &ldquo;Bedford&rdquo;, or a route like &ldquo;Q&rdquo;.
-                      </p>
+                      <div>
+                        No stations matched &ldquo;{stopsSearchQuery}&rdquo;. Try a street name, hub, or train line.
+                      </div>
                     </div>
                   ) : (
-                    <div className="station-list">
-                      {searchResults.map((st) => (
+                    <div className="stops-grid">
+                      {stopsSearchResults.map((st) => (
                         <StationCard
                           key={st.id}
                           station={st}
@@ -559,165 +708,177 @@ export function App() {
                       ))}
                     </div>
                   )}
-                </>
-              ) : activeTab === 'favorites' ? (
+                </div>
+              ) : (
                 <>
-                  <div className="section-head">
-                    <h2 className="section-label">Saved Favorite Stops</h2>
-                    {favoriteStations.length > 0 && (
-                      <span style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
-                        Live countdowns
-                      </span>
+                  {/* Location Status Banner */}
+                  {(geoState === 'denied' || geoState === 'outside') && (
+                    <div className="location-banner">
+                      <div className="location-banner-left">
+                        <LocateFixed size={16} />
+                        <span className="location-banner-text">
+                          {geoState === 'outside'
+                            ? 'Your GPS is outside NYC. Preview nearby stops from Midtown?'
+                            : 'Enable GPS to sort nearby stops, or preview from Midtown.'}
+                        </span>
+                      </div>
+                      <button
+                        id="btn-demo-midtown"
+                        type="button"
+                        className="location-banner-btn"
+                        onClick={handleUseMidtownDemo}
+                      >
+                        Midtown
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Section 1: Saved Favorites */}
+                  <div>
+                    <div className="section-head">
+                      <h2 className="section-label">
+                        Saved Favorites ({favoriteStations.length})
+                      </h2>
+                      {favoriteStations.length > 0 && (
+                        <span style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
+                          Live countdowns
+                        </span>
+                      )}
+                    </div>
+
+                    {favoriteStations.length === 0 ? (
+                      <div className="empty-card">
+                        <div className="empty-card-icon">
+                          <Star size={18} />
+                        </div>
+                        <div>
+                          No favorite stops yet. Tap the star icon on any station below or on the map to pin your regular stops here.
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="stops-grid">
+                        {favoriteStations.map((st) => (
+                          <StationCard
+                            key={st.id}
+                            station={st}
+                            nextArrivals={liveData?.nextByStation[st.id] ?? []}
+                            distanceMiles={distanceByStation.get(st.id) ?? null}
+                            isFavorite={true}
+                            nowMs={nowMs}
+                            onSelect={handleSelectStation}
+                            onToggleFavorite={handleToggleFavorite}
+                          />
+                        ))}
+                      </div>
                     )}
                   </div>
 
-                  {favoriteStations.length === 0 ? (
-                    <div className="empty-state">
-                      <div className="empty-icon">
-                        <Star size={20} />
-                      </div>
-                      <h3 className="empty-title">No favorite stops yet</h3>
-                      <p className="empty-copy">
-                        Click any station on the map or tap the star icon on a stop to pin it here for instant train times.
-                      </p>
+                  {/* Section 2: Nearby Stops */}
+                  <div>
+                    <div className="section-head">
+                      <h2 className="section-label">
+                        {userLocation && isWithinNycMetro(userLocation.lat, userLocation.lon)
+                          ? userLocation.simulated
+                            ? 'Nearby Stops — Midtown Preview'
+                            : 'Closest Stops to You'
+                          : 'Major NYC Transfer Hubs'}
+                      </h2>
+                      {!userLocation && geoState !== 'denied' && (
+                        <button
+                          type="button"
+                          className="section-action"
+                          onClick={() => requestUserLocation(true)}
+                        >
+                          Use my GPS
+                        </button>
+                      )}
                     </div>
-                  ) : (
-                    <div className="station-list">
-                      {favoriteStations.map((st) => (
+
+                    <div className="stops-grid">
+                      {nearbyStations.map((st) => (
                         <StationCard
                           key={st.id}
                           station={st}
                           nextArrivals={liveData?.nextByStation[st.id] ?? []}
                           distanceMiles={distanceByStation.get(st.id) ?? null}
-                          isFavorite={true}
+                          isFavorite={favoriteIds.has(st.id)}
                           nowMs={nowMs}
                           onSelect={handleSelectStation}
                           onToggleFavorite={handleToggleFavorite}
                         />
                       ))}
                     </div>
-                  )}
-                </>
-              ) : (
-                <>
-                  {/* User Location Status Banner */}
-                  {geoState === 'denied' && (
-                    <div className="location-banner">
-                      <div className="location-banner-left">
-                        <LocateFixed size={15} />
-                        <span className="location-banner-text">
-                          Enable location to see nearby stops, or preview from Midtown.
-                        </span>
-                      </div>
-                      <button
-                        id="btn-demo-midtown"
-                        type="button"
-                        className="location-banner-btn"
-                        onClick={handleUseMidtownDemo}
-                      >
-                        Midtown
-                      </button>
-                    </div>
-                  )}
-
-                  {geoState === 'outside' && (
-                    <div className="location-banner">
-                      <div className="location-banner-left">
-                        <LocateFixed size={15} />
-                        <span className="location-banner-text">
-                          Your GPS is outside NYC. Preview nearby stops in Midtown?
-                        </span>
-                      </div>
-                      <button
-                        id="btn-demo-midtown"
-                        type="button"
-                        className="location-banner-btn"
-                        onClick={handleUseMidtownDemo}
-                      >
-                        Midtown
-                      </button>
-                    </div>
-                  )}
-
-                  {/* Line Filter Strip */}
-                  <div className="line-filter-block">
-                    <div className="section-head">
-                      <h2 className="section-label">Filter Live Map by Line</h2>
-                      {activeLineFilter && (
-                        <button
-                          id="btn-clear-line-filter"
-                          type="button"
-                          className="section-action"
-                          onClick={() => setActiveLineFilter(null)}
-                        >
-                          Show all
-                        </button>
-                      )}
-                    </div>
-                    <div className="line-filter-grid" role="group" aria-label="Filter subway lines">
-                      {FILTER_ROUTES.map((rid) => {
-                        const selected = activeLineFilter === rid;
-                        const dimmed = activeLineFilter !== null && !selected;
-                        return (
-                          <button
-                            key={rid}
-                            type="button"
-                            className={`line-chip-bullet ${selected ? 'selected' : ''} ${
-                              dimmed ? 'dimmed' : ''
-                            }`}
-                            onClick={() => setActiveLineFilter(selected ? null : rid)}
-                            aria-pressed={selected}
-                            title={`Filter map to ${rid === 'GS' ? 'Shuttle' : rid} line`}
-                          >
-                            <RouteBullet routeId={rid} size="md" />
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  {/* Nearby / Major Hub Stations */}
-                  <div className="section-head">
-                    <h2 className="section-label">
-                      {userLocation && isWithinNycMetro(userLocation.lat, userLocation.lon)
-                        ? userLocation.simulated
-                          ? 'Stops Near Midtown (Preview)'
-                          : 'Closest Stops to You'
-                        : activeLineFilter
-                          ? `Stations on the ${activeLineFilter === 'GS' ? 'Shuttle' : activeLineFilter} Line`
-                          : 'Major NYC Transfer Hubs'}
-                    </h2>
-                    {!userLocation && geoState !== 'denied' && (
-                      <button
-                        type="button"
-                        className="section-action"
-                        onClick={() => requestUserLocation(true)}
-                      >
-                        Use my GPS
-                      </button>
-                    )}
-                  </div>
-
-                  <div className="station-list">
-                    {exploreStations.map((st) => (
-                      <StationCard
-                        key={st.id}
-                        station={st}
-                        nextArrivals={liveData?.nextByStation[st.id] ?? []}
-                        distanceMiles={distanceByStation.get(st.id) ?? null}
-                        isFavorite={favoriteIds.has(st.id)}
-                        nowMs={nowMs}
-                        onSelect={handleSelectStation}
-                        onToggleFavorite={handleToggleFavorite}
-                      />
-                    ))}
                   </div>
                 </>
               )}
             </div>
-          </>
-        )}
-      </aside>
+          </div>
+        </section>
+      )}
+
+      {/* STOP DEPARTURES VIEW (Opens cleanly from EITHER Map or Favorites & Nearby) */}
+      {selectedStation && (
+        <>
+          {activeView === 'stops' && (
+            <div
+              className="stop-drawer-backdrop"
+              onClick={handleBackFromStop}
+              aria-hidden="true"
+            />
+          )}
+          <aside
+            className={`stop-drawer-panel ${activeView === 'stops' ? 'over-stops' : ''}`}
+            aria-label="Station Departures"
+          >
+            <StopView
+              station={selectedStation}
+              allStationsById={stationById}
+              liveData={liveData}
+              isRefreshing={isRefreshing}
+              isFavorite={favoriteIds.has(selectedStation.id)}
+              userLocation={userLocation}
+              nowMs={nowMs}
+              backLabel={activeView === 'stops' ? 'Favorites & Nearby' : 'Map'}
+              showViewOnMap={activeView === 'stops'}
+              onBack={handleBackFromStop}
+              onViewOnMap={handleViewSelectedOnMap}
+              onRefresh={() => void fetchLive(true)}
+              onToggleFavorite={handleToggleFavorite}
+              onSelectStation={handleSelectStation}
+            />
+          </aside>
+        </>
+      )}
+
+      {/* MOBILE BOTTOM 2-TAB NAVIGATION BAR (Android & iOS) */}
+      <nav className="mobile-bottom-nav" aria-label="Mobile tabs">
+        <button
+          id="mobile-tab-map"
+          type="button"
+          className={`mobile-tab-btn ${activeView === 'map' ? 'active' : ''}`}
+          onClick={() => handleSwitchTab('map')}
+        >
+          <span className="mobile-tab-icon-wrap">
+            <MapIcon size={20} />
+          </span>
+          <span>Map</span>
+        </button>
+
+        <button
+          id="mobile-tab-stops"
+          type="button"
+          className={`mobile-tab-btn ${activeView === 'stops' ? 'active' : ''}`}
+          onClick={() => handleSwitchTab('stops')}
+        >
+          <span className="mobile-tab-icon-wrap">
+            <Star size={20} fill={activeView === 'stops' ? 'currentColor' : 'none'} />
+            {favoriteStations.length > 0 && (
+              <span className="mobile-tab-count">{favoriteStations.length}</span>
+            )}
+          </span>
+          <span>Favorites &amp; Nearby</span>
+        </button>
+      </nav>
     </main>
   );
 }

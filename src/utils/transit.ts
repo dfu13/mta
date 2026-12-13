@@ -122,19 +122,118 @@ export function isWithinNycMetro(lat: number, lon: number): boolean {
   return lat >= 40.45 && lat <= 40.98 && lon >= -74.3 && lon <= -73.65;
 }
 
-export function interpolateTrainCoord(train: LiveTrain, nowSec: number): [number, number] {
+export function computeGeoBearing(
+  lat1: number,
+  lon1: number,
+  lat2: number,
+  lon2: number
+): number {
+  if (Math.abs(lat1 - lat2) < 1e-6 && Math.abs(lon1 - lon2) < 1e-6) return 0;
+  const toRad = (d: number) => (d * Math.PI) / 180;
+  const toDeg = (r: number) => (r * 180) / Math.PI;
+  const p1 = toRad(lat1);
+  const p2 = toRad(lat2);
+  const dl = toRad(lon2 - lon1);
+  const y = Math.sin(dl) * Math.cos(p2);
+  const x = Math.cos(p1) * Math.sin(p2) - Math.sin(p1) * Math.cos(p2) * Math.cos(dl);
+  return (toDeg(Math.atan2(y, x)) + 360) % 360;
+}
+
+/**
+ * Walks along a curved polyline by arc-length fraction t in [0, 1] and returns
+ * exact [lon, lat] position + local tangent compass bearing so trains follow curves.
+ */
+export function sampleAlongPolyline(
+  pts: [number, number][],
+  t: number,
+  reverse = false
+): { coords: [number, number]; bearing: number } {
+  const n = pts.length;
+  if (n < 2) {
+    return { coords: pts[0] ?? [0, 0], bearing: 0 };
+  }
+
+  const getPt = (idx: number): [number, number] => (reverse ? pts[n - 1 - idx] : pts[idx]);
+  const cosLat = Math.cos(((getPt(0)[1] + getPt(n - 1)[1]) * 0.5 * Math.PI) / 180);
+
+  let totalLen = 0;
+  const segLens: number[] = new Array(n - 1);
+  for (let i = 0; i < n - 1; i++) {
+    const a = getPt(i);
+    const b = getPt(i + 1);
+    const dx = (b[0] - a[0]) * cosLat;
+    const dy = b[1] - a[1];
+    const d = Math.hypot(dx, dy);
+    segLens[i] = d;
+    totalLen += d;
+  }
+
+  if (totalLen <= 1e-12) {
+    return { coords: getPt(0), bearing: 0 };
+  }
+
+  const target = Math.max(0, Math.min(1, t)) * totalLen;
+  let acc = 0;
+  for (let i = 0; i < n - 1; i++) {
+    const segLen = segLens[i];
+    if (acc + segLen >= target || i === n - 2) {
+      const a = getPt(i);
+      const b = getPt(i + 1);
+      const localT = segLen > 1e-12 ? Math.max(0, Math.min(1, (target - acc) / segLen)) : 0;
+      const lon = a[0] + (b[0] - a[0]) * localT;
+      const lat = a[1] + (b[1] - a[1]) * localT;
+      const bearing = computeGeoBearing(a[1], a[0], b[1], b[0]);
+      return { coords: [lon, lat], bearing: Math.round(bearing) };
+    }
+    acc += segLen;
+  }
+
+  const lastA = getPt(n - 2);
+  const lastB = getPt(n - 1);
+  return {
+    coords: lastB,
+    bearing: Math.round(computeGeoBearing(lastA[1], lastA[0], lastB[1], lastB[0])),
+  };
+}
+
+export function interpolateTrainPose(
+  train: LiveTrain,
+  nowSec: number,
+  segments?: Record<string, [number, number][]>
+): { coords: [number, number]; bearing: number } {
   if (
     train.status === 'STOPPED_AT' ||
+    train.prevParentId === train.nextParentId ||
     (train.prevLat === train.nextLat && train.prevLon === train.nextLon)
   ) {
-    return [train.lon, train.lat];
+    return { coords: [train.lon, train.lat], bearing: train.bearing };
   }
+
   const span = Math.max(train.arrTime - train.depTime, 20);
   const raw = (nowSec - train.depTime) / span;
-  const t = Math.max(0.05, Math.min(0.96, raw));
+  let t = Math.max(0.05, Math.min(0.96, raw));
+  if (train.status === 'INCOMING_AT') {
+    t = Math.max(t, 0.86);
+  }
+
+  // Look up exact curved track polyline between prevParentId and nextParentId
+  if (segments && train.prevParentId && train.nextParentId) {
+    const forwardKey = `${train.prevParentId}|${train.nextParentId}`;
+    const reverseKey = `${train.nextParentId}|${train.prevParentId}`;
+    if (segments[forwardKey]) {
+      return sampleAlongPolyline(segments[forwardKey], t, false);
+    }
+    if (segments[reverseKey]) {
+      return sampleAlongPolyline(segments[reverseKey], t, true);
+    }
+  }
+
   const lat = train.prevLat + (train.nextLat - train.prevLat) * t;
   const lon = train.prevLon + (train.nextLon - train.prevLon) * t;
-  return [lon, lat];
+  return {
+    coords: [lon, lat],
+    bearing: Math.round(computeGeoBearing(train.prevLat, train.prevLon, train.nextLat, train.nextLon)),
+  };
 }
 
 /**
@@ -157,26 +256,22 @@ export function createTrainSprite(routeId: string): {
   const cy = size / 2;
   const r = 22;
 
-  // Crisp outer shadow halo
   ctx.save();
   ctx.shadowColor = 'rgba(17, 19, 24, 0.34)';
   ctx.shadowBlur = 7;
   ctx.shadowOffsetY = 2;
 
-  // White collar ring
   ctx.beginPath();
   ctx.arc(cx, cy, r + 3.5, 0, Math.PI * 2);
   ctx.fillStyle = '#FFFFFF';
   ctx.fill();
   ctx.restore();
 
-  // Official colored fill
   ctx.beginPath();
   ctx.arc(cx, cy, r, 0, Math.PI * 2);
   ctx.fillStyle = style.bg;
   ctx.fill();
 
-  // Letter / number label
   ctx.fillStyle = style.fg;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -207,7 +302,6 @@ export function createHeadingArrowSprite(): {
   const ctx = canvas.getContext('2d')!;
 
   const cx = size / 2;
-  // Triangle pointing straight up at top edge of train circle
   ctx.beginPath();
   ctx.moveTo(cx, 1);
   ctx.lineTo(cx + 8, 12);

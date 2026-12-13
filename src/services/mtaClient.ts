@@ -9,6 +9,7 @@ import type {
   TrainStatus,
 } from '../types';
 import { decodeGtfsRtFeed } from '../utils/gtfsRtDecoder';
+import { computeGeoBearing, sampleAlongPolyline } from '../utils/transit';
 
 const FEED_NAMES = [
   'gtfs',
@@ -54,18 +55,6 @@ function mapVehicleStatus(code: number): TrainStatus {
   if (code === 1) return 'STOPPED_AT';
   if (code === 0) return 'INCOMING_AT';
   return 'IN_TRANSIT_TO';
-}
-
-function computeBearing(lat1: number, lon1: number, lat2: number, lon2: number): number {
-  if (Math.abs(lat1 - lat2) < 1e-6 && Math.abs(lon1 - lon2) < 1e-6) return 0;
-  const toRad = (d: number) => (d * Math.PI) / 180;
-  const toDeg = (r: number) => (r * 180) / Math.PI;
-  const p1 = toRad(lat1);
-  const p2 = toRad(lat2);
-  const dl = toRad(lon2 - lon1);
-  const y = Math.sin(dl) * Math.cos(p2);
-  const x = Math.cos(p1) * Math.sin(p2) - Math.sin(p1) * Math.cos(p2) * Math.cos(dl);
-  return (toDeg(Math.atan2(y, x)) + 360) % 360;
 }
 
 function clamp(v: number, min: number, max: number): number {
@@ -182,6 +171,7 @@ export async function fetchLiveMtaSnapshot(
 ): Promise<LiveClientSnapshot> {
   const nowMs = Date.now();
   const nowSec = Math.floor(nowMs / 1000);
+  const segments = staticData.segments;
 
   const [buffers, alerts] = await Promise.all([
     Promise.all(FEED_NAMES.map((name) => fetchFeedBuffer(name))),
@@ -315,6 +305,8 @@ export async function fetchLiveMtaSnapshot(
         const nextCoord = staticData.stops[nextSt.parentId];
         if (!nextCoord) continue;
 
+        let prevParentId = nextSt.parentId;
+        const nextParentId = nextSt.parentId;
         let prevLat = nextCoord.lat;
         let prevLon = nextCoord.lon;
         const nextLat = nextCoord.lat;
@@ -332,15 +324,16 @@ export async function fetchLiveMtaSnapshot(
           const beforeSt = stopTimes[currentIdx - 1];
           if (afterSt && staticData.stops[afterSt.parentId]) {
             const ac = staticData.stops[afterSt.parentId];
-            bearing = computeBearing(lat, lon, ac.lat, ac.lon);
+            bearing = computeGeoBearing(lat, lon, ac.lat, ac.lon);
           } else if (beforeSt && staticData.stops[beforeSt.parentId]) {
             const bc = staticData.stops[beforeSt.parentId];
-            bearing = computeBearing(bc.lat, bc.lon, lat, lon);
+            bearing = computeGeoBearing(bc.lat, bc.lon, lat, lon);
           }
         } else if (currentIdx > 0) {
           const prevSt = stopTimes[currentIdx - 1];
           const prevCoord = staticData.stops[prevSt.parentId];
           if (prevCoord) {
+            prevParentId = prevSt.parentId;
             prevLat = prevCoord.lat;
             prevLon = prevCoord.lon;
             depTime = prevSt.depTime || prevSt.arrTime;
@@ -348,15 +341,30 @@ export async function fetchLiveMtaSnapshot(
             const span = Math.max(arrTime - depTime, 20);
             let frac = clamp((nowSec - depTime) / span, 0.06, 0.94);
             if (status === 'INCOMING_AT') frac = Math.max(frac, 0.86);
-            lat = prevLat + (nextLat - prevLat) * frac;
-            lon = prevLon + (nextLon - prevLon) * frac;
-            bearing = computeBearing(prevLat, prevLon, nextLat, nextLon);
+
+            const fKey = `${prevParentId}|${nextParentId}`;
+            const rKey = `${nextParentId}|${prevParentId}`;
+            if (segments[fKey]) {
+              const pose = sampleAlongPolyline(segments[fKey], frac, false);
+              lon = pose.coords[0];
+              lat = pose.coords[1];
+              bearing = pose.bearing;
+            } else if (segments[rKey]) {
+              const pose = sampleAlongPolyline(segments[rKey], frac, true);
+              lon = pose.coords[0];
+              lat = pose.coords[1];
+              bearing = pose.bearing;
+            } else {
+              lat = prevLat + (nextLat - prevLat) * frac;
+              lon = prevLon + (nextLon - prevLon) * frac;
+              bearing = computeGeoBearing(prevLat, prevLon, nextLat, nextLon);
+            }
           }
         } else {
           const afterSt = stopTimes[1];
           if (afterSt && staticData.stops[afterSt.parentId]) {
             const ac = staticData.stops[afterSt.parentId];
-            bearing = computeBearing(lat, lon, ac.lat, ac.lon);
+            bearing = computeGeoBearing(lat, lon, ac.lat, ac.lon);
           }
         }
 
@@ -375,6 +383,8 @@ export async function fetchLiveMtaSnapshot(
           lat: Number(lat.toFixed(6)),
           lon: Number(lon.toFixed(6)),
           bearing: Math.round(bearing),
+          prevParentId,
+          nextParentId,
           prevLat,
           prevLon,
           nextLat,

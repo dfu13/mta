@@ -7,6 +7,11 @@ export interface RouteMeta {
   feed: string;
 }
 
+export interface StationPlatform {
+  lat: number;
+  lon: number;
+}
+
 export interface Station {
   id: string;
   name: string;
@@ -18,6 +23,7 @@ export interface Station {
   northLabel: string;
   southLabel: string;
   transfers: string[];
+  platforms: StationPlatform[];
 }
 
 export interface ParentStop {
@@ -32,8 +38,21 @@ export interface LineFeature {
   type: 'Feature';
   properties: {
     routeId: string;
+    trunk: string;
     color: string;
+    offsetSlot: number;
     shapeId: string;
+  };
+  geometry: {
+    type: 'LineString';
+    coordinates: [number, number][];
+  };
+}
+
+export interface ConnectorFeature {
+  type: 'Feature';
+  properties: {
+    stationId: string;
   };
   geometry: {
     type: 'LineString';
@@ -45,6 +64,11 @@ export interface StaticSubwayData {
   routes: Record<string, RouteMeta>;
   stations: Station[];
   stops: Record<string, ParentStop>;
+  segments: Record<string, [number, number][]>;
+  connectors: {
+    type: 'FeatureCollection';
+    features: ConnectorFeature[];
+  };
   lines: {
     type: 'FeatureCollection';
     features: LineFeature[];
@@ -62,6 +86,8 @@ export interface LiveTrain {
   lat: number;
   lon: number;
   bearing: number;
+  prevParentId: string;
+  nextParentId: string;
   prevLat: number;
   prevLon: number;
   nextLat: number;

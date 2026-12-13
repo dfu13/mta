@@ -7,6 +7,7 @@ import {
   ChevronDown,
   ChevronRight,
   ChevronUp,
+  Map as MapIcon,
   MapPin,
   RefreshCw,
   Star,
@@ -30,7 +31,10 @@ interface StopViewProps {
   isFavorite: boolean;
   userLocation: UserLocation | null;
   nowMs: number;
+  backLabel: string;
+  showViewOnMap?: boolean;
   onBack: () => void;
+  onViewOnMap?: () => void;
   onRefresh: () => void;
   onToggleFavorite: (stationId: string) => void;
   onSelectStation: (stationId: string) => void;
@@ -51,7 +55,10 @@ export function StopView({
   isFavorite,
   userLocation,
   nowMs,
+  backLabel,
+  showViewOnMap,
   onBack,
+  onViewOnMap,
   onRefresh,
   onToggleFavorite,
   onSelectStation,
@@ -114,7 +121,6 @@ export function StopView({
 
   return (
     <div className="stop-view" id="stop-departures-view">
-      {/* Top Bar: Back + Favorite */}
       <div className="stop-view-topbar">
         <button
           id="btn-back-to-map"
@@ -123,10 +129,23 @@ export function StopView({
           onClick={onBack}
         >
           <ArrowLeft size={15} />
-          <span>Map</span>
+          <span>{backLabel}</span>
         </button>
 
         <div className="header-actions">
+          {showViewOnMap && onViewOnMap && (
+            <button
+              id="btn-view-on-map"
+              type="button"
+              className="icon-btn"
+              onClick={onViewOnMap}
+              title="Show stop on map"
+              aria-label="Show stop on map"
+            >
+              <MapIcon size={15} />
+            </button>
+          )}
+
           <button
             id="btn-refresh-stop"
             type="button"
@@ -151,7 +170,6 @@ export function StopView({
         </div>
       </div>
 
-      {/* Station Hero */}
       <div className="stop-view-hero">
         <h2 className="stop-view-title">{station.name}</h2>
         <div className="stop-view-subtitle">
@@ -173,7 +191,6 @@ export function StopView({
           )}
         </div>
 
-        {/* Interactive Route Filter inside Stop View */}
         <div className="stop-view-route-filter" role="group" aria-label="Filter arrivals by line">
           {station.routes.map((rid) => {
             const active = routeFilter === rid;
@@ -202,9 +219,7 @@ export function StopView({
         </div>
       </div>
 
-      {/* Live Arrivals Body */}
       <div className="stop-view-body">
-        {/* Active MTA Service Alerts for this station */}
         {data && data.alerts.length > 0 && (
           <div className="alerts-card">
             <button
@@ -234,7 +249,6 @@ export function StopView({
           </div>
         )}
 
-        {/* Northbound / Uptown Board */}
         <section className="direction-board" aria-label="Northbound departures">
           <div className="direction-header">
             <div className="direction-title">
@@ -286,7 +300,6 @@ export function StopView({
           </div>
         </section>
 
-        {/* Southbound / Downtown Board */}
         <section className="direction-board" aria-label="Southbound departures">
           <div className="direction-header">
             <div className="direction-title">
@@ -338,10 +351,9 @@ export function StopView({
           </div>
         </section>
 
-        {/* Linked Free Transfers */}
         {transferStations.length > 0 && (
           <div className="transfers-box">
-            <h3 className="section-label">Free In-System Transfers</h3>
+            <h3 className="section-label">Nearby Out-of-System Transfers</h3>
             {transferStations.map((tr) => (
               <button
                 key={tr.id}
