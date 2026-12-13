@@ -1,4 +1,4 @@
-import type { LiveTrain, RouteMeta, StaticSubwayData } from '../types';
+import type { LiveTrain, RouteMeta, StaticSubwayData, TripTiming } from '../types';
 
 export const ROUTE_COLORS: Record<string, { bg: string; fg: string; label: string }> = {
   '1': { bg: '#D82233', fg: '#FFFFFF', label: '1' },
@@ -76,20 +76,29 @@ export function routeMatchesFilter(routeId: string, activeFilter: string | null)
   return false;
 }
 
-export function formatMinutesAway(arrivalEpochSec: number, nowMs: number): {
+export function formatMinutesAway(
+  arrivalEpochSec: number,
+  nowMs: number,
+  timing?: TripTiming
+): {
   text: string;
   imminent: boolean;
   mins: number;
 } {
   const diffSec = arrivalEpochSec - Math.floor(nowMs / 1000);
+  const isScheduled = timing === 'scheduled' || timing === 'estimated';
   if (diffSec <= 40) {
-    return { text: 'Due', imminent: true, mins: 0 };
+    return {
+      text: isScheduled ? 'sch. due' : 'Due',
+      imminent: !isScheduled,
+      mins: 0,
+    };
   }
-  const mins = Math.round(diffSec / 60);
-  if (mins <= 1) {
-    return { text: '1 min', imminent: true, mins: 1 };
+  const mins = Math.max(1, Math.round(diffSec / 60));
+  if (isScheduled) {
+    return { text: `sch. ${mins} min`, imminent: false, mins };
   }
-  return { text: `${mins} min`, imminent: mins <= 2, mins };
+  return { text: `in ${mins} min`, imminent: mins <= 2, mins };
 }
 
 const nycTimeFormatter = new Intl.DateTimeFormat('en-US', {

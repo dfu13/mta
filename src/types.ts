@@ -134,6 +134,8 @@ export interface ArrivalItem {
   stopId: string;
   status: TrainStatus | 'SCHEDULED';
   currentStopName?: string;
+  /** Omitted or 'live' for real-time countdowns; 'scheduled' for bundled timetable rows. */
+  timing?: TripTiming;
 }
 
 export interface ServiceAlert {

@@ -474,13 +474,75 @@ export async function fetchLiveMtaSnapshot(
   };
 }
 
+function mergePathScheduledDepartures(
+  stationId: string,
+  liveArrivals: ArrivalItem[],
+  live: LiveClientSnapshot
+): ArrivalItem[] {
+  const nowSec = Math.floor(live.updatedAt / 1000);
+  const latestLiveByRouteDir = new Map<string, number>();
+  for (const a of liveArrivals) {
+    const key = `${a.routeId}:${a.direction}`;
+    const prev = latestLiveByRouteDir.get(key);
+    if (prev === undefined || a.arrivalTime > prev) {
+      latestLiveByRouteDir.set(key, a.arrivalTime);
+    }
+  }
+
+  // Collect candidate PATH departures from bundled timetable (and upstream-observed live trips
+  // not yet in this station's 2-train RidePATH window), skipping terminating stops and headway guesses.
+  const candidates: ArrivalItem[] = [];
+  for (const trip of live.trips) {
+    if (!trip.routeId.startsWith('PATH') || trip.timing === 'estimated') continue;
+    const stopIdx = trip.stops.findIndex((s) => s.stationId === stationId);
+    if (stopIdx === -1 || stopIdx === trip.stops.length - 1) continue;
+    const st = trip.stops[stopIdx];
+    if (st.arrTime < nowSec - 25 || st.arrTime > nowSec + 7200) continue;
+
+    const latestLive = latestLiveByRouteDir.get(`${trip.routeId}:${trip.direction}`);
+    if (latestLive !== undefined && st.arrTime <= latestLive + 180) continue;
+
+    candidates.push({
+      tripId: trip.tripId,
+      routeId: trip.routeId,
+      direction: trip.direction,
+      destination: trip.destination,
+      arrivalTime: st.arrTime,
+      departureTime: st.depTime,
+      stopId: `${stationId}${trip.direction}`,
+      status: 'SCHEDULED',
+      timing: 'scheduled',
+    });
+  }
+
+  candidates.sort((a, b) => a.arrivalTime - b.arrivalTime);
+
+  const merged: ArrivalItem[] = [...liveArrivals];
+  for (const cand of candidates) {
+    const candDest = cand.destination.toLowerCase();
+    const isDup = merged.some(
+      (m) =>
+        m.direction === cand.direction &&
+        (m.routeId === cand.routeId || m.destination.toLowerCase() === candDest) &&
+        Math.abs(m.arrivalTime - cand.arrivalTime) <= 180
+    );
+    if (!isDup) merged.push(cand);
+  }
+
+  merged.sort((a, b) => a.arrivalTime - b.arrivalTime);
+  return merged;
+}
+
 export function buildStationDepartures(
   station: Station,
   live: LiveClientSnapshot
 ): StationDeparturesResponse {
-  const all = live.arrivalsByStation.get(station.id) ?? [];
-  const northbound = all.filter((a) => a.direction === 'N').slice(0, 18);
-  const southbound = all.filter((a) => a.direction === 'S').slice(0, 18);
+  const raw = live.arrivalsByStation.get(station.id) ?? [];
+  const all = station.id.startsWith('PATH_')
+    ? mergePathScheduledDepartures(station.id, raw, live)
+    : raw;
+  const northbound = all.filter((a) => a.direction === 'N').slice(0, 24);
+  const southbound = all.filter((a) => a.direction === 'S').slice(0, 24);
 
   const stationRouteSet = new Set(station.routes);
   const relevantAlerts = live.alerts.filter(

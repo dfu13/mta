@@ -57,6 +57,7 @@ interface StopViewProps {
 }
 
 function formatStatusLabel(item: ArrivalItem): string {
+  if (item.timing === 'scheduled') return 'Scheduled';
   if (item.status === 'STOPPED_AT') return 'At platform';
   if (item.status === 'INCOMING_AT') return 'Approaching';
   if (item.routeId.startsWith('PATH')) return 'Live PATH';
@@ -409,7 +410,8 @@ export function StopView({
               </div>
             ) : (
               northbound.map((item) => {
-                const eta = formatMinutesAway(item.arrivalTime, nowMs);
+                const eta = formatMinutesAway(item.arrivalTime, nowMs, item.timing);
+                const isScheduled = item.timing === 'scheduled';
                 return (
                   <div key={`${item.tripId}-${item.stopId}`} className="arrival-row">
                     <div className="arrival-left">
@@ -419,7 +421,8 @@ export function StopView({
                         <div className="arrival-status">
                           <span
                             className={
-                              item.status === 'STOPPED_AT' || item.status === 'INCOMING_AT'
+                              !isScheduled &&
+                              (item.status === 'STOPPED_AT' || item.status === 'INCOMING_AT')
                                 ? 'status-tag'
                                 : undefined
                             }
@@ -430,7 +433,11 @@ export function StopView({
                       </div>
                     </div>
                     <div className="arrival-right">
-                      <div className={`arrival-countdown ${eta.imminent ? 'imminent' : ''}`}>
+                      <div
+                        className={`arrival-countdown ${eta.imminent ? 'imminent' : ''} ${
+                          isScheduled ? 'scheduled' : ''
+                        }`}
+                      >
                         {eta.text}
                       </div>
                       <div className="arrival-clock">{formatClockTime(item.arrivalTime)}</div>
@@ -464,7 +471,8 @@ export function StopView({
               </div>
             ) : (
               southbound.map((item) => {
-                const eta = formatMinutesAway(item.arrivalTime, nowMs);
+                const eta = formatMinutesAway(item.arrivalTime, nowMs, item.timing);
+                const isScheduled = item.timing === 'scheduled';
                 return (
                   <div key={`${item.tripId}-${item.stopId}`} className="arrival-row">
                     <div className="arrival-left">
@@ -474,7 +482,8 @@ export function StopView({
                         <div className="arrival-status">
                           <span
                             className={
-                              item.status === 'STOPPED_AT' || item.status === 'INCOMING_AT'
+                              !isScheduled &&
+                              (item.status === 'STOPPED_AT' || item.status === 'INCOMING_AT')
                                 ? 'status-tag'
                                 : undefined
                             }
@@ -485,7 +494,11 @@ export function StopView({
                       </div>
                     </div>
                     <div className="arrival-right">
-                      <div className={`arrival-countdown ${eta.imminent ? 'imminent' : ''}`}>
+                      <div
+                        className={`arrival-countdown ${eta.imminent ? 'imminent' : ''} ${
+                          isScheduled ? 'scheduled' : ''
+                        }`}
+                      >
                         {eta.text}
                       </div>
                       <div className="arrival-clock">{formatClockTime(item.arrivalTime)}</div>
