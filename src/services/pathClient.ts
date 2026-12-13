@@ -38,6 +38,7 @@ export function mapPathColorToRouteId(lineColor: string): string {
 interface PathCorridorSpec {
   target: string;
   dir: 'N' | 'S';
+  routeIds: string[];
   viaHoboken?: boolean;
   stops: string[];
   durations: number[]; // length = stops.length - 1
@@ -48,12 +49,14 @@ const PATH_CORRIDORS: PathCorridorSpec[] = [
   {
     target: 'WTC',
     dir: 'N',
+    routeIds: ['PATH_RED'],
     stops: ['NWK', 'HAR', 'JSQ', 'GRV', 'EXP', 'WTC'],
     durations: [120, 660, 240, 180, 240],
   },
   {
     target: 'NWK',
     dir: 'S',
+    routeIds: ['PATH_RED'],
     stops: ['WTC', 'EXP', 'GRV', 'JSQ', 'HAR', 'NWK'],
     durations: [240, 180, 300, 660, 120],
   },
@@ -61,12 +64,14 @@ const PATH_CORRIDORS: PathCorridorSpec[] = [
   {
     target: 'WTC',
     dir: 'N',
+    routeIds: ['PATH_GRN'],
     stops: ['HOB', 'NEW', 'EXP', 'WTC'],
     durations: [240, 180, 240],
   },
   {
     target: 'HOB',
     dir: 'S',
+    routeIds: ['PATH_GRN'],
     stops: ['WTC', 'EXP', 'NEW', 'HOB'],
     durations: [240, 180, 480],
   },
@@ -74,12 +79,14 @@ const PATH_CORRIDORS: PathCorridorSpec[] = [
   {
     target: '33S',
     dir: 'N',
+    routeIds: ['PATH_BLU'],
     stops: ['HOB', 'CHR', '09S', '14S', '23S', '33S'],
     durations: [540, 60, 120, 60, 180],
   },
   {
     target: 'HOB',
     dir: 'S',
+    routeIds: ['PATH_BLU'],
     stops: ['33S', '23S', '14S', '09S', 'CHR', 'HOB'],
     durations: [120, 60, 120, 60, 780],
   },
@@ -87,6 +94,7 @@ const PATH_CORRIDORS: PathCorridorSpec[] = [
   {
     target: '33S',
     dir: 'N',
+    routeIds: ['PATH_YEL'],
     viaHoboken: false,
     stops: ['JSQ', 'GRV', 'NEW', 'CHR', '09S', '14S', '23S', '33S'],
     durations: [240, 240, 480, 60, 120, 60, 180],
@@ -94,6 +102,7 @@ const PATH_CORRIDORS: PathCorridorSpec[] = [
   {
     target: 'JSQ',
     dir: 'S',
+    routeIds: ['PATH_YEL'],
     viaHoboken: false,
     stops: ['33S', '23S', '14S', '09S', 'CHR', 'NEW', 'GRV', 'JSQ'],
     durations: [120, 60, 120, 60, 480, 240, 300],
@@ -102,6 +111,7 @@ const PATH_CORRIDORS: PathCorridorSpec[] = [
   {
     target: '33S',
     dir: 'N',
+    routeIds: ['PATH_BLU_YEL'],
     viaHoboken: true,
     stops: ['JSQ', 'GRV', 'NEW', 'HOB', 'CHR', '09S', '14S', '23S', '33S'],
     durations: [240, 240, 480, 540, 60, 120, 60, 180],
@@ -109,6 +119,7 @@ const PATH_CORRIDORS: PathCorridorSpec[] = [
   {
     target: 'JSQ',
     dir: 'S',
+    routeIds: ['PATH_BLU_YEL'],
     viaHoboken: true,
     stops: ['33S', '23S', '14S', '09S', 'CHR', 'HOB', 'NEW', 'GRV', 'JSQ'],
     durations: [120, 60, 120, 60, 780, 240, 240, 300],
@@ -235,6 +246,7 @@ export async function fetchLivePathData(staticData: StaticSubwayData): Promise<P
 
         const nextMsgs = (byStationCode.get(nextCode) ?? []).filter((m) => {
           if (m.dir !== corridor.dir || m.target !== corridor.target) return false;
+          if (!corridor.routeIds.includes(m.routeId)) return false;
           if (corridor.viaHoboken === true && !m.viaHoboken) return false;
           if (corridor.viaHoboken === false && m.viaHoboken) return false;
           return true;
@@ -242,6 +254,7 @@ export async function fetchLivePathData(staticData: StaticSubwayData): Promise<P
 
         const prevMsgs = (byStationCode.get(prevCode) ?? []).filter((m) => {
           if (m.dir !== corridor.dir || m.target !== corridor.target) return false;
+          if (!corridor.routeIds.includes(m.routeId)) return false;
           if (corridor.viaHoboken === true && !m.viaHoboken) return false;
           if (corridor.viaHoboken === false && m.viaHoboken) return false;
           return true;
