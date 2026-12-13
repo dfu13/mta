@@ -596,10 +596,17 @@ export function App() {
               className={`desktop-tab-btn ${activeView === 'stops' ? 'active' : ''}`}
               onClick={() => handleSwitchTab('stops')}
             >
-              <Star size={15} fill={favoriteStations.length > 0 ? 'currentColor' : 'none'} />
-              <span>Favorites &amp; Nearby</span>
-              {favoriteStations.length > 0 && (
-                <span className="tab-badge">{favoriteStations.length}</span>
+              <Star size={15} fill={activeView === 'stops' ? 'currentColor' : 'none'} />
+              <span>Destinations &amp; Favorites</span>
+              {activeVisibleDestinations.length > 0 && (
+                <span
+                  className="tab-badge"
+                  title={`${activeVisibleDestinations.length} active frequent ${
+                    activeVisibleDestinations.length === 1 ? 'destination' : 'destinations'
+                  }`}
+                >
+                  {activeVisibleDestinations.length}
+                </span>
               )}
             </button>
           </nav>
@@ -780,9 +787,9 @@ export function App() {
         />
       )}
 
-      {/* TAB 2: Dedicated Favorites & Nearby View (Zero Drag Bugs on Android/iOS!) */}
+      {/* TAB 2: Dedicated Destinations & Favorites View (Zero Drag Bugs on Android/iOS!) */}
       {activeView === 'stops' && (
-        <section className="stops-page" id="favorites-nearby-view" aria-label="Favorites and Nearby Stops">
+        <section className="stops-page" id="favorites-nearby-view" aria-label="Destinations and Favorites">
           <div className="stops-page-scroll">
             <div className="stops-page-inner">
               {/* Search Bar */}
@@ -867,11 +874,11 @@ export function App() {
                     </div>
                   )}
 
-                  {/* Section 1: Scheduled Destinations */}
+                  {/* Section 1: Frequent Destinations */}
                   <div>
                     <div className="section-head">
                       <h2 className="section-label">
-                        Destinations
+                        Frequent Destinations
                         {hasNycLocation && activeVisibleDestinations.length > 0
                           ? ` (${activeVisibleDestinations.length})`
                           : ''}
@@ -954,7 +961,7 @@ export function App() {
                         </div>
                         <div className="empty-card-body">
                           <span>
-                            Save places like Home or Work with a schedule to see live trains from your closest station.
+                            Save places like Home or Work with a schedule to see live trains from nearby stations.
                           </span>
                           <button
                             id="btn-empty-add-destination"
@@ -973,7 +980,7 @@ export function App() {
                         </div>
                         <div className="empty-card-body">
                           <span>
-                            Enable GPS (or preview from Midtown) to see live trains from your closest station to your scheduled destinations.
+                            Enable GPS (or preview from Midtown) to see live trains from nearby stations to your scheduled destinations.
                           </span>
                           {geoState !== 'denied' && geoState !== 'outside' && (
                             <div className="section-head-actions">
@@ -1133,7 +1140,7 @@ export function App() {
               stationDestinations={destinationsByStation.get(selectedStation.id) ?? []}
               userLocation={userLocation}
               nowMs={nowMs}
-              backLabel={activeView === 'stops' ? 'Favorites & Nearby' : 'Map'}
+              backLabel={activeView === 'stops' ? 'Back' : 'Map'}
               showViewOnMap={activeView === 'stops'}
               onBack={handleBackFromStop}
               onViewOnMap={handleViewSelectedOnMap}
@@ -1183,11 +1190,11 @@ export function App() {
         >
           <span className="mobile-tab-icon-wrap">
             <Star size={20} fill={activeView === 'stops' ? 'currentColor' : 'none'} />
-            {favoriteStations.length > 0 && (
-              <span className="mobile-tab-count">{favoriteStations.length}</span>
+            {activeVisibleDestinations.length > 0 && (
+              <span className="mobile-tab-count">{activeVisibleDestinations.length}</span>
             )}
           </span>
-          <span>Favorites &amp; Nearby</span>
+          <span>Destinations &amp; Favorites</span>
         </button>
       </nav>
     </main>

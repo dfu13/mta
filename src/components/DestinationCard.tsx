@@ -1,6 +1,10 @@
 import { ArrowRight, ChevronRight, Footprints, Navigation, Pencil } from 'lucide-react';
 import type { SavedDestination, Station } from '../types';
-import type { DestinationItinerary, DestinationRouteResult } from '../utils/destinations';
+import {
+  NEARBY_WALK_MAX_MINUTES,
+  type DestinationItinerary,
+  type DestinationRouteResult,
+} from '../utils/destinations';
 import { formatClockTime, formatDistance, formatMinutesAway } from '../utils/transit';
 import { DestinationIconGlyph } from './DestinationIconGlyph';
 import { RouteBullet } from './RouteBullet';
@@ -14,11 +18,13 @@ interface DestinationCardProps {
   onEdit: (destination: SavedDestination) => void;
 }
 
-function formatTransferSummary(itin: DestinationItinerary): string {
+function formatTransferSummary(itin: DestinationItinerary, compact = false): string {
   if (itin.legs.length === 1) {
     const leg = itin.legs[0];
     const stopsText = leg.stopCount === 1 ? '1 stop' : `${leg.stopCount} stops`;
-    return `Direct · ${itin.totalMinutes} min · ${stopsText}`;
+    return compact
+      ? `Direct · ${stopsText}`
+      : `Direct · ${itin.totalMinutes} min · ${stopsText}`;
   }
   if (itin.legs.length === 2) {
     const [leg1, leg2] = itin.legs;
@@ -27,10 +33,12 @@ function formatTransferSummary(itin: DestinationItinerary): string {
         ? leg1.toStationName
         : `${leg1.toStationName} → ${leg2.fromStationName}`;
     const dirHint = leg1.routeId === leg2.routeId ? ` (to ${leg2.headsign})` : '';
-    return `Transfer at ${xferLabel}${dirHint} · ${itin.totalMinutes} min`;
+    return compact
+      ? `via ${xferLabel}${dirHint}`
+      : `Transfer at ${xferLabel}${dirHint} · ${itin.totalMinutes} min`;
   }
   const names = itin.legs.slice(0, -1).map((l) => l.toStationName);
-  return `Via ${names.join(', ')} · ${itin.totalMinutes} min`;
+  return compact ? `via ${names.join(', ')}` : `Via ${names.join(', ')} · ${itin.totalMinutes} min`;
 }
 
 export function DestinationCard({
@@ -42,10 +50,15 @@ export function DestinationCard({
   onEdit,
 }: DestinationCardProps) {
   const nowSec = Math.floor(nowMs / 1000);
-  const upcomingItins =
+  const upcomingOptions =
     route && route.kind === 'routes'
-      ? route.itineraries.filter((it) => it.departTime >= nowSec - 25).slice(0, 4)
+      ? route.options.filter((opt) => opt.departTime >= nowSec - 25).slice(0, 6)
       : [];
+
+  const distinctOriginIds = new Set(upcomingOptions.map((o) => o.originStation.id));
+  const hasMultipleOrigins = distinctOriginIds.size > 1;
+  const singleOrigin =
+    !hasMultipleOrigins && upcomingOptions.length > 0 ? upcomingOptions[0] : null;
 
   return (
     <article className="dest-card" aria-label={`Trains to ${destination.label}`}>
@@ -67,7 +80,37 @@ export function DestinationCard({
                 {destStation.name}
               </button>
             </div>
-            {route && (route.kind === 'routes' || route.kind === 'no_trains' || route.kind === 'walk_transfer') ? (
+
+            {route && route.kind === 'routes' && hasMultipleOrigins ? (
+              <div className="dest-origin-line">
+                <span className="dest-origin-from">
+                  <Navigation size={11} aria-hidden="true" />
+                  <span>
+                    From {distinctOriginIds.size} stations within {NEARBY_WALK_MAX_MINUTES}m walk
+                  </span>
+                </span>
+              </div>
+            ) : route && route.kind === 'routes' && singleOrigin ? (
+              <div className="dest-origin-line">
+                <span className="dest-origin-from">
+                  <Navigation size={11} aria-hidden="true" />
+                  <span>From</span>
+                  <button
+                    type="button"
+                    className="dest-origin-btn"
+                    onClick={() => onSelectStation(singleOrigin.originStation.id)}
+                  >
+                    {singleOrigin.originStation.name}
+                  </button>
+                </span>
+                <span className="dest-origin-dist">
+                  {formatDistance(singleOrigin.originDistanceMiles)}
+                </span>
+                {route.isFallbackOrigin && (
+                  <span className="dest-origin-note">Nearest active</span>
+                )}
+              </div>
+            ) : route && (route.kind === 'no_trains' || route.kind === 'walk_transfer') ? (
               <div className="dest-origin-line">
                 <span className="dest-origin-from">
                   <Navigation size={11} aria-hidden="true" />
@@ -83,9 +126,6 @@ export function DestinationCard({
                 <span className="dest-origin-dist">
                   {formatDistance(route.originDistanceMiles)}
                 </span>
-                {route.kind === 'routes' && !route.isClosestStation && (
-                  <span className="dest-origin-note">Nearest active</span>
-                )}
               </div>
             ) : (
               <div className="dest-origin-line">
@@ -115,24 +155,27 @@ export function DestinationCard({
             Connected to <strong>{route.originStation.name}</strong> &mdash; short walk, no train needed.
           </span>
         </div>
-      ) : route.kind === 'no_trains' || upcomingItins.length === 0 ? (
+      ) : route.kind === 'no_trains' || upcomingOptions.length === 0 ? (
         <div className="dest-card-empty">
-          No upcoming trains to {destStation.name} in the current live feed.
+          No upcoming trains to {destStation.name} within a {NEARBY_WALK_MAX_MINUTES}-min walk.
         </div>
       ) : (
         <div className="dest-itin-list">
-          {upcomingItins.map((itin) => {
-            const firstLeg = itin.legs[0];
-            const eta = formatMinutesAway(itin.departTime, nowMs);
-            const isDirect = itin.legs.length === 1;
+          {upcomingOptions.map((opt) => {
+            const firstLeg = opt.legs[0];
+            const eta = formatMinutesAway(opt.departTime, nowMs);
+            const isDirect = opt.legs.length === 1;
+            const subline = hasMultipleOrigins
+              ? `To ${firstLeg.headsign} · ${formatTransferSummary(opt, true)}`
+              : formatTransferSummary(opt, false);
             return (
               <div
-                key={`${firstLeg.tripId}-${itin.departTime}-${itin.arriveTime}`}
+                key={`${opt.originStation.id}-${firstLeg.tripId}-${opt.departTime}-${opt.arriveTime}`}
                 className="dest-itin-row"
               >
                 <div className="dest-itin-left">
                   <div className="dest-itin-bullets">
-                    {itin.legs.map((leg, idx) => (
+                    {opt.legs.map((leg, idx) => (
                       <span key={`${leg.tripId}-${idx}`} className="dest-itin-bullet-step">
                         {idx > 0 && (
                           <ChevronRight
@@ -146,46 +189,38 @@ export function DestinationCard({
                     ))}
                   </div>
                   <div className="dest-itin-info">
-                    <div className="dest-itin-headsign">
-                      {isDirect ? firstLeg.headsign : `Board to ${firstLeg.headsign}`}
+                    {hasMultipleOrigins ? (
+                      <div className="dest-itin-origin-row">
+                        <button
+                          type="button"
+                          className="dest-itin-origin-btn"
+                          onClick={() => onSelectStation(opt.originStation.id)}
+                          title={`Open ${opt.originStation.name} departures`}
+                        >
+                          {opt.originStation.name}
+                        </button>
+                        <span className="dest-itin-walk">{opt.walkMinutes}m walk</span>
+                      </div>
+                    ) : (
+                      <div className="dest-itin-headsign">
+                        {isDirect ? firstLeg.headsign : `Board to ${firstLeg.headsign}`}
+                      </div>
+                    )}
+                    <div className="dest-itin-sub" title={subline}>
+                      {subline}
                     </div>
-                    <div className="dest-itin-sub">{formatTransferSummary(itin)}</div>
                   </div>
                 </div>
                 <div className="dest-itin-right">
                   <div className={`dest-itin-eta ${eta.imminent ? 'imminent' : ''}`}>
                     {eta.text}
                   </div>
-                  <div className="dest-itin-arr">arr {formatClockTime(itin.arriveTime)}</div>
+                  <div className="dest-itin-arr">arr {formatClockTime(opt.arriveTime)}</div>
                 </div>
               </div>
             );
           })}
         </div>
-      )}
-
-      {route && route.kind === 'routes' && route.directAlternative && (
-        <button
-          type="button"
-          className="dest-alt-bar"
-          onClick={() => onSelectStation(route.directAlternative!.station.id)}
-        >
-          <span className="dest-alt-left">
-            <span className="dest-alt-tag">Direct option</span>
-            <span className="dest-alt-bullets">
-              {route.directAlternative.routeIds.slice(0, 3).map((rid) => (
-                <RouteBullet key={rid} routeId={rid} size="sm" />
-              ))}
-            </span>
-            <span className="dest-alt-text">
-              from {route.directAlternative.station.name} (
-              {Math.max(1, Math.round(route.directAlternative.distanceMiles * 20))}m walk)
-            </span>
-          </span>
-          <span className="dest-alt-time">
-            {formatMinutesAway(route.directAlternative.nextDepartTime, nowMs).text}
-          </span>
-        </button>
       )}
     </article>
   );

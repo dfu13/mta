@@ -46,9 +46,9 @@ export const SCHEDULE_PRESETS: Array<{
     schedule: { days: [1, 2, 3, 4, 5], allDay: false, startTime: '09:00', endTime: '17:00' },
   },
   {
-    id: 'weekdays-am',
-    label: 'Weekdays 7–10 AM',
-    schedule: { days: [1, 2, 3, 4, 5], allDay: false, startTime: '07:00', endTime: '10:00' },
+    id: 'weekdays-pm',
+    label: 'Weekdays 6–11 PM',
+    schedule: { days: [1, 2, 3, 4, 5], allDay: false, startTime: '18:00', endTime: '23:00' },
   },
   {
     id: 'weekends',
@@ -256,7 +256,11 @@ const MIN_OUT_OF_SYSTEM_TRANSFER_SEC = 300; // 5 min for out-of-system transfer 
 const MAX_TRANSFER_WAIT_SEC = 1800; // 30 min max wait (covers late-night headways)
 const MAX_ORIGIN_CANDIDATES = 48;
 const DIRECT_PREFER_HORIZON_SEC = 1500; // 25 min: if a direct train leaves soon, prefer it
-const DIRECT_ALT_MAX_MILES = 0.6;
+export const NEARBY_WALK_MAX_MINUTES = 10;
+const WALK_MINUTES_PER_MILE = 20; // matches formatDistance() in transit.ts (~3 mph)
+const NEARBY_WALK_MAX_MILES = NEARBY_WALK_MAX_MINUTES / WALK_MINUTES_PER_MILE; // 0.5 mi
+const WALK_GRACE_SEC = 60; // 1-min brisk-walk / GPS-jitter buffer
+const MAX_MULTI_ORIGIN_OPTIONS = 6;
 const FALLBACK_ORIGIN_MAX_MILES = 1.5;
 
 interface TripStopRef {
@@ -318,12 +322,10 @@ export interface DestinationItinerary {
   totalMinutes: number;
 }
 
-export interface DirectAlternative {
-  station: Station;
-  distanceMiles: number;
-  routeIds: string[];
-  nextDepartTime: number;
-  nextArriveTime: number;
+export interface DestinationOption extends DestinationItinerary {
+  originStation: Station;
+  originDistanceMiles: number;
+  walkMinutes: number;
 }
 
 export type DestinationRouteResult =
@@ -343,12 +345,12 @@ export type DestinationRouteResult =
     }
   | {
       kind: 'routes';
-      originStation: Station;
-      originDistanceMiles: number;
-      isClosestStation: boolean;
+      closestStation: Station;
+      closestDistanceMiles: number;
+      /** True when no station within a 10-min walk had service and we fell back to a farther station */
+      isFallbackOrigin: boolean;
       destStation: Station;
-      itineraries: DestinationItinerary[];
-      directAlternative?: DirectAlternative;
+      options: DestinationOption[];
     };
 
 function makeLeg(
@@ -395,7 +397,7 @@ function findDirectItineraries(
   destId: string,
   index: LiveTripIndex,
   stationById: Map<string, Station>,
-  nowSec: number
+  minDepartSec: number
 ): DestinationItinerary[] {
   const refs = index.byStation.get(originId);
   if (!refs) return [];
@@ -403,7 +405,7 @@ function findDirectItineraries(
   const seenTrips = new Set<string>();
 
   for (const ref of refs) {
-    if (ref.depTime < nowSec - 15) continue;
+    if (ref.depTime < minDepartSec) continue;
     const trip = index.trips[ref.tripIdx];
     if (seenTrips.has(trip.tripId)) continue;
     for (let k = ref.stopIdx + 1; k < trip.stops.length; k++) {
@@ -530,20 +532,28 @@ export function findItineraries(
   index: LiveTripIndex,
   stationById: Map<string, Station>,
   nowSec: number,
-  maxResults = 4
+  maxResults = 4,
+  options?: {
+    minDepartSec?: number;
+    destReach?: Map<string, DestReachEntry[]>;
+    allowTwoTransfer?: boolean;
+  }
 ): DestinationItinerary[] {
   if (originId === destId) return [];
 
+  const minDepartSec = options?.minDepartSec ?? nowSec - 15;
+  const allowTwoTransfer = options?.allowTwoTransfer ?? true;
+
   // 1. Direct (0-transfer) live trips
-  const direct = findDirectItineraries(originId, destId, index, stationById, nowSec);
-  if (direct.length > 0 && direct[0].departTime <= nowSec + DIRECT_PREFER_HORIZON_SEC) {
+  const direct = findDirectItineraries(originId, destId, index, stationById, minDepartSec);
+  if (direct.length > 0 && direct[0].departTime <= minDepartSec + DIRECT_PREFER_HORIZON_SEC) {
     return direct.slice(0, maxResults);
   }
 
   // 2. 1-transfer live trips (using backward reach map from destination)
-  const destReach = buildDestReachMap(destId, index, nowSec);
+  const destReach = options?.destReach ?? buildDestReachMap(destId, index, nowSec);
   const originRefs = (index.byStation.get(originId) ?? [])
-    .filter((r) => r.depTime >= nowSec - 15)
+    .filter((r) => r.depTime >= minDepartSec)
     .slice(0, MAX_ORIGIN_CANDIDATES);
 
   const oneTransfer: DestinationItinerary[] = [];
@@ -595,6 +605,8 @@ export function findItineraries(
   if (direct.length > 0 || oneTransfer.length > 0) {
     return pruneItineraries([...direct, ...oneTransfer]).slice(0, maxResults);
   }
+
+  if (!allowTwoTransfer) return [];
 
   // 3. 2-transfer fallback (only when 0- and 1-transfer have no live options)
   const twoTransfer: DestinationItinerary[] = [];
@@ -683,6 +695,108 @@ export function findItineraries(
   return pruneItineraries(twoTransfer).slice(0, maxResults);
 }
 
+function mergeAndRankOptions(
+  raw: DestinationOption[],
+  maxResults = MAX_MULTI_ORIGIN_OPTIONS
+): DestinationOption[] {
+  // 1. Same boarding train seen at multiple nearby stations: keep the closest walk
+  const byFirstTrip = new Map<string, DestinationOption>();
+  for (const opt of raw) {
+    const key = opt.legs[0].tripId;
+    const prev = byFirstTrip.get(key);
+    if (
+      !prev ||
+      opt.originDistanceMiles < prev.originDistanceMiles - 1e-6 ||
+      (Math.abs(opt.originDistanceMiles - prev.originDistanceMiles) <= 1e-6 &&
+        (opt.arriveTime < prev.arriveTime ||
+          (opt.arriveTime === prev.arriveTime && opt.legs.length < prev.legs.length)))
+    ) {
+      byFirstTrip.set(key, opt);
+    }
+  }
+
+  // 2. Different transfer routes connecting to the exact same final train: keep the shortest walk
+  //    (direct rides are always preserved so a user can weigh 1-seat vs shorter walk + transfer)
+  const directOpts: DestinationOption[] = [];
+  const byLastTransferTrip = new Map<string, DestinationOption>();
+  for (const opt of byFirstTrip.values()) {
+    if (opt.legs.length === 1) {
+      directOpts.push(opt);
+      continue;
+    }
+    const lastKey = opt.legs[opt.legs.length - 1].tripId;
+    const prev = byLastTransferTrip.get(lastKey);
+    if (
+      !prev ||
+      opt.walkMinutes < prev.walkMinutes ||
+      (opt.walkMinutes === prev.walkMinutes &&
+        (opt.legs.length < prev.legs.length ||
+          (opt.legs.length === prev.legs.length &&
+            (Number(opt.outOfSystemTransfer) < Number(prev.outOfSystemTransfer) ||
+              (opt.outOfSystemTransfer === prev.outOfSystemTransfer &&
+                opt.departTime > prev.departTime)))))
+    ) {
+      byLastTransferTrip.set(lastKey, opt);
+    }
+  }
+
+  const deduped = [...directOpts, ...byLastTransferTrip.values()];
+
+  // 3. Drop options strictly dominated in transfers, walk time, leave-by time, and arrival time
+  const kept = deduped.filter((b, bi) => {
+    const bLeave = b.departTime - b.walkMinutes * 60;
+    for (let ai = 0; ai < deduped.length; ai++) {
+      if (ai === bi) continue;
+      const a = deduped[ai];
+      const aLeave = a.departTime - a.walkMinutes * 60;
+      const noWorse =
+        a.legs.length <= b.legs.length &&
+        a.walkMinutes <= b.walkMinutes &&
+        aLeave >= bLeave &&
+        a.arriveTime <= b.arriveTime;
+      const strictlyBetter =
+        a.legs.length < b.legs.length ||
+        a.walkMinutes < b.walkMinutes ||
+        aLeave > bLeave ||
+        a.arriveTime < b.arriveTime ||
+        a.originDistanceMiles < b.originDistanceMiles;
+      if (noWorse && strictlyBetter) return false;
+    }
+    return true;
+  });
+
+  // 4. Sort soonest arrival first, preferring fewer transfers and shorter walks on ties
+  kept.sort((a, b) => {
+    if (a.arriveTime !== b.arriveTime) return a.arriveTime - b.arriveTime;
+    if (a.legs.length !== b.legs.length) return a.legs.length - b.legs.length;
+    if (a.walkMinutes !== b.walkMinutes) return a.walkMinutes - b.walkMinutes;
+    return b.departTime - a.departTime;
+  });
+
+  return kept.slice(0, maxResults);
+}
+
+function makeStationOptions(
+  cand: Station,
+  distMiles: number,
+  itineraries: DestinationItinerary[]
+): DestinationOption[] {
+  const walkMinutes = Math.max(1, Math.round(distMiles * WALK_MINUTES_PER_MILE));
+  return itineraries.map((itin) => ({
+    ...itin,
+    originStation: cand,
+    originDistanceMiles: distMiles,
+    walkMinutes,
+  }));
+}
+
+function minDepartForWalk(distMiles: number, nowSec: number): number {
+  const walkSec = Math.round(distMiles * WALK_MINUTES_PER_MILE * 60);
+  // Keep imminent departures visible for very close stops (<= 2m walk);
+  // otherwise filter out trains that depart before you could reasonably reach the station.
+  return walkSec <= 120 ? nowSec - 15 : nowSec + walkSec - WALK_GRACE_SEC;
+}
+
 export function computeDestinationRoute(
   dest: SavedDestination,
   sortedStations: Station[],
@@ -713,55 +827,75 @@ export function computeDestinationRoute(
     };
   }
 
-  const primary = findItineraries(closest.id, destStation.id, index, stationById, nowSec, 4);
-  if (primary.length > 0) {
-    let directAlternative: DirectAlternative | undefined;
-    if (primary[0].legs.length > 1) {
-      for (let i = 1; i < Math.min(sortedStations.length, 10); i++) {
-        const cand = sortedStations[i];
-        if (cand.id === destStation.id) continue;
-        const d = distanceByStation.get(cand.id) ?? 999;
-        if (d > DIRECT_ALT_MAX_MILES || d >= destDist) break;
-        const direct = findDirectItineraries(cand.id, destStation.id, index, stationById, nowSec);
-        if (direct.length > 0) {
-          const routeIds = Array.from(new Set(direct.slice(0, 6).map((it) => it.legs[0].routeId)));
-          directAlternative = {
-            station: cand,
-            distanceMiles: d,
-            routeIds,
-            nextDepartTime: direct[0].departTime,
-            nextArriveTime: direct[0].arriveTime,
-          };
-          break;
-        }
+  // Gather all stations within a 10-minute walk (0.5 mi) that aren't farther than the destination
+  const nearbyCandidates: Array<{ station: Station; dist: number }> = [];
+  for (const cand of sortedStations) {
+    const d = distanceByStation.get(cand.id) ?? 999;
+    if (d > NEARBY_WALK_MAX_MILES || d >= destDist) break;
+    if (cand.id === destStation.id) continue;
+    nearbyCandidates.push({ station: cand, dist: d });
+  }
+
+  const destReach = buildDestReachMap(destStation.id, index, nowSec);
+  const rawOptions: DestinationOption[] = [];
+
+  for (const { station, dist } of nearbyCandidates) {
+    const itins = findItineraries(station.id, destStation.id, index, stationById, nowSec, 8, {
+      minDepartSec: minDepartForWalk(dist, nowSec),
+      destReach,
+      allowTwoTransfer: false,
+    });
+    if (itins.length > 0) {
+      rawOptions.push(...makeStationOptions(station, dist, itins));
+    }
+  }
+
+  // If no 0- or 1-transfer options exist within a 10-min walk, try 2-transfer on the closest few
+  if (rawOptions.length === 0 && nearbyCandidates.length > 0) {
+    for (const { station, dist } of nearbyCandidates.slice(0, 4)) {
+      const itins = findItineraries(station.id, destStation.id, index, stationById, nowSec, 4, {
+        minDepartSec: minDepartForWalk(dist, nowSec),
+        destReach,
+        allowTwoTransfer: true,
+      });
+      if (itins.length > 0) {
+        rawOptions.push(...makeStationOptions(station, dist, itins));
       }
     }
+  }
+
+  if (rawOptions.length > 0) {
     return {
       kind: 'routes',
-      originStation: closest,
-      originDistanceMiles: closestDist,
-      isClosestStation: true,
+      closestStation: closest,
+      closestDistanceMiles: closestDist,
+      isFallbackOrigin: false,
       destStation,
-      itineraries: primary,
-      directAlternative,
+      options: mergeAndRankOptions(rawOptions),
     };
   }
 
-  // Fallback: closest station has no live service reaching destination (e.g. closed overnight)
-  for (let i = 1; i < Math.min(sortedStations.length, 12); i++) {
+  // Fallback: no station within a 10-min walk (or none with live service) — check nearest farther stops
+  const checkedIds = new Set(nearbyCandidates.map((c) => c.station.id));
+  for (let i = 0; i < Math.min(sortedStations.length, 16); i++) {
     const cand = sortedStations[i];
-    if (cand.id === destStation.id) continue;
+    if (cand.id === destStation.id || checkedIds.has(cand.id)) continue;
     const d = distanceByStation.get(cand.id) ?? 999;
-    if (d > FALLBACK_ORIGIN_MAX_MILES || d >= destDist) break;
-    const alt = findItineraries(cand.id, destStation.id, index, stationById, nowSec, 4);
+    const isFirstOverall = i === 0;
+    if (!isFirstOverall && (d > FALLBACK_ORIGIN_MAX_MILES || d >= destDist)) break;
+    const alt = findItineraries(cand.id, destStation.id, index, stationById, nowSec, 4, {
+      minDepartSec: minDepartForWalk(d, nowSec),
+      destReach,
+      allowTwoTransfer: true,
+    });
     if (alt.length > 0) {
       return {
         kind: 'routes',
-        originStation: cand,
-        originDistanceMiles: d,
-        isClosestStation: false,
+        closestStation: closest,
+        closestDistanceMiles: closestDist,
+        isFallbackOrigin: cand.id !== closest.id,
         destStation,
-        itineraries: alt,
+        options: makeStationOptions(cand, d, alt),
       };
     }
   }
