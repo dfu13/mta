@@ -2,6 +2,7 @@ import type {
   DestinationIcon,
   DestinationSchedule,
   LiveTripSchedule,
+  ParentStop,
   SavedDestination,
   Station,
   TripTiming,
@@ -322,9 +323,36 @@ export function getTransferWalkMinutes(
   return Math.round(getTransferSeconds(from, to, transferWalkSec) / 60);
 }
 
+/**
+ * Minimum transfer time (seconds) between two platforms inside the SAME merged station complex,
+ * factoring in the actual underground passageway walking distance (e.g. A27 Port Authority ->
+ * 725 Times Sq 7 is 267m ~ 5.5 min, whereas 127 -> 725 is 26m = 2 min).
+ */
+export function getInComplexTransferSeconds(
+  fromParentId: string | undefined,
+  toParentId: string | undefined,
+  stopsById?: Record<string, ParentStop>
+): number {
+  if (!fromParentId || !toParentId || fromParentId === toParentId || !stopsById) {
+    return MIN_IN_STATION_TRANSFER_SEC;
+  }
+  const p1 = stopsById[fromParentId];
+  const p2 = stopsById[toParentId];
+  if (!p1 || !p2) return MIN_IN_STATION_TRANSFER_SEC;
+  const straightMiles = haversineMiles(p1.lat, p1.lon, p2.lat, p2.lon);
+  if (straightMiles < 0.025) {
+    // < ~40m (adjacent / cross-platform / stacked levels)
+    return MIN_IN_STATION_TRANSFER_SEC;
+  }
+  const walkSec = straightMiles * FALLBACK_GRID_MULTIPLIER * WALK_MINUTES_PER_MILE * 60;
+  const total = Math.round((walkSec + 75) / 30) * 30;
+  return Math.max(MIN_IN_STATION_TRANSFER_SEC, total);
+}
+
 interface TripStopRef {
   tripIdx: number;
   stopIdx: number;
+  parentStopId?: string;
   arrTime: number;
   depTime: number;
 }
@@ -348,6 +376,7 @@ export function buildTripIndex(trips: LiveTripSchedule[]): LiveTripIndex {
       list.push({
         tripIdx: tIdx,
         stopIdx: sIdx,
+        parentStopId: st.parentStopId,
         arrTime: st.arrTime,
         depTime: st.depTime,
       });
@@ -361,6 +390,7 @@ export function buildTripIndex(trips: LiveTripSchedule[]): LiveTripIndex {
 
 export interface RouteLegStop {
   stationId: string;
+  parentStopId?: string;
   stationName: string;
   arrivalTime: number;
   departureTime: number;
@@ -371,8 +401,10 @@ export interface RouteLeg {
   routeId: string;
   headsign: string;
   fromStationId: string;
+  fromParentStopId?: string;
   fromStationName: string;
   toStationId: string;
+  toParentStopId?: string;
   toStationName: string;
   departTime: number;
   arriveTime: number;
@@ -452,6 +484,7 @@ function makeLeg(
   const to = trip.stops[toIdx];
   const stops: RouteLegStop[] = trip.stops.slice(fromIdx, toIdx + 1).map((s) => ({
     stationId: s.stationId,
+    parentStopId: s.parentStopId,
     stationName: stationById.get(s.stationId)?.name ?? s.stationId,
     arrivalTime: s.arrTime,
     departureTime: s.depTime,
@@ -461,8 +494,10 @@ function makeLeg(
     routeId: trip.routeId,
     headsign: trip.destination,
     fromStationId: from.stationId,
+    fromParentStopId: from.parentStopId,
     fromStationName: stationById.get(from.stationId)?.name ?? from.stationId,
     toStationId: to.stationId,
+    toParentStopId: to.parentStopId,
     toStationName: stationById.get(to.stationId)?.name ?? to.stationId,
     departTime: from.depTime,
     arriveTime: to.arrTime,
@@ -537,6 +572,7 @@ interface DestReachEntry {
   tripIdx: number;
   stopIdx: number;
   destStopIdx: number;
+  parentStopId?: string;
   depTime: number;
   destArrTime: number;
   rank: number;
@@ -567,6 +603,7 @@ function buildDestReachMap(
         tripIdx: dRef.tripIdx,
         stopIdx: s,
         destStopIdx: dRef.stopIdx,
+        parentStopId: st.parentStopId,
         depTime: st.depTime,
         destArrTime: dRef.arrTime,
         rank,
@@ -582,25 +619,34 @@ function buildDestReachMap(
 
 function findBestConnectingLeg(
   entries: DestReachEntry[],
-  minBoard: number,
+  arrTime: number,
+  fromParentId: string | undefined,
+  fixedOutXferSec: number | null,
+  stopsById: Record<string, ParentStop> | undefined,
   excludeTripIdx: number,
   excludeTripIdx2 = -1
-): DestReachEntry | null {
-  let best: DestReachEntry | null = null;
-  const maxBoard = minBoard + MAX_TRANSFER_WAIT_SEC;
+): { entry: DestReachEntry; xferSec: number } | null {
+  let best: { entry: DestReachEntry; xferSec: number } | null = null;
+  const minPossibleBoard = arrTime + (fixedOutXferSec ?? MIN_IN_STATION_TRANSFER_SEC);
+  const maxBoard = minPossibleBoard + MAX_TRANSFER_WAIT_SEC;
   for (const e of entries) {
-    if (e.depTime < minBoard) continue;
+    if (e.depTime < minPossibleBoard) continue;
     if (e.depTime > maxBoard) break;
     if (e.tripIdx === excludeTripIdx || e.tripIdx === excludeTripIdx2) continue;
+    const reqXfer =
+      fixedOutXferSec !== null
+        ? fixedOutXferSec
+        : getInComplexTransferSeconds(fromParentId, e.parentStopId, stopsById);
+    if (e.depTime < arrTime + reqXfer) continue;
     if (
       !best ||
-      e.destArrTime < best.destArrTime ||
-      (e.destArrTime === best.destArrTime && e.rank < best.rank)
+      e.destArrTime < best.entry.destArrTime ||
+      (e.destArrTime === best.entry.destArrTime && e.rank < best.entry.rank)
     ) {
-      best = e;
+      best = { entry: e, xferSec: reqXfer };
     }
     // Once we have a candidate and departures are already past its arrival, stop scanning
-    if (best && e.depTime >= best.destArrTime) break;
+    if (best && e.depTime >= best.entry.destArrTime) break;
   }
   return best;
 }
@@ -656,6 +702,7 @@ export function findItineraries(
     destReach?: Map<string, DestReachEntry[]>;
     allowTwoTransfer?: boolean;
     transferWalkSec?: Record<string, number>;
+    stopsById?: Record<string, ParentStop>;
   }
 ): DestinationItinerary[] {
   if (originId === destId) return [];
@@ -663,6 +710,7 @@ export function findItineraries(
   const minDepartSec = options?.minDepartSec ?? nowSec - 15;
   const allowTwoTransfer = options?.allowTwoTransfer ?? true;
   const transferWalkSec = options?.transferWalkSec;
+  const stopsById = options?.stopsById;
 
   // 1. Direct (0-transfer) live trips
   const direct = findDirectItineraries(originId, destId, index, stationById, minDepartSec);
@@ -699,14 +747,21 @@ export function findItineraries(
         const reachList = destReach.get(xferId);
         if (!reachList) continue;
         const isOut = xferId !== mid.stationId;
-        const xferSec = isOut
+        const fixedOutXfer = isOut
           ? getTransferSeconds(midStation, stationById.get(xferId), transferWalkSec)
-          : MIN_IN_STATION_TRANSFER_SEC;
-        const minBoard = mid.arrTime + xferSec;
-        const leg2Ref = findBestConnectingLeg(reachList, minBoard, ref1.tripIdx);
-        if (!leg2Ref) continue;
+          : null;
+        const matched = findBestConnectingLeg(
+          reachList,
+          mid.arrTime,
+          mid.parentStopId,
+          fixedOutXfer,
+          stopsById,
+          ref1.tripIdx
+        );
+        if (!matched) continue;
+        const { entry: leg2Ref, xferSec } = matched;
 
-        const score = leg2Ref.destArrTime + (isOut ? xferSec / 2 : 0);
+        const score = leg2Ref.destArrTime + (isOut ? xferSec / 2 : Math.max(0, xferSec - 120) / 4);
         if (!bestForTrip || score < bestForTrip.score) {
           const trip2 = index.trips[leg2Ref.tripIdx];
           const leg1 = makeLeg(trip1, ref1.stopIdx, k, stationById);
@@ -750,18 +805,23 @@ export function findItineraries(
 
       for (const x1 of xfer1Ids) {
         const isOut1 = x1 !== mid1.stationId;
-        const xferSec1 = isOut1
+        const fixedOutXfer1 = isOut1
           ? getTransferSeconds(mid1Station, stationById.get(x1), transferWalkSec)
-          : MIN_IN_STATION_TRANSFER_SEC;
-        const minBoard2 = mid1.arrTime + xferSec1;
+          : null;
+        const minPossibleBoard2 = mid1.arrTime + (fixedOutXfer1 ?? MIN_IN_STATION_TRANSFER_SEC);
         const leg2Refs = index.byStation.get(x1);
         if (!leg2Refs) continue;
 
         let checkedLeg2 = 0;
         for (const ref2 of leg2Refs) {
-          if (ref2.depTime < minBoard2) continue;
-          if (ref2.depTime > minBoard2 + MAX_TRANSFER_WAIT_SEC) break;
+          if (ref2.depTime < minPossibleBoard2) continue;
+          if (ref2.depTime > minPossibleBoard2 + MAX_TRANSFER_WAIT_SEC) break;
           if (ref2.tripIdx === ref1.tripIdx) continue;
+          const xferSec1 =
+            fixedOutXfer1 !== null
+              ? fixedOutXfer1
+              : getInComplexTransferSeconds(mid1.parentStopId, ref2.parentStopId, stopsById);
+          if (ref2.depTime < mid1.arrTime + xferSec1) continue;
           if (++checkedLeg2 > 10) break;
 
           const trip2 = index.trips[ref2.tripIdx];
@@ -778,17 +838,20 @@ export function findItineraries(
               const reachList = destReach.get(x2);
               if (!reachList) continue;
               const isOut2 = x2 !== mid2.stationId;
-              const xferSec2 = isOut2
+              const fixedOutXfer2 = isOut2
                 ? getTransferSeconds(mid2Station, stationById.get(x2), transferWalkSec)
-                : MIN_IN_STATION_TRANSFER_SEC;
-              const minBoard3 = mid2.arrTime + xferSec2;
-              const leg3Ref = findBestConnectingLeg(
+                : null;
+              const matched3 = findBestConnectingLeg(
                 reachList,
-                minBoard3,
+                mid2.arrTime,
+                mid2.parentStopId,
+                fixedOutXfer2,
+                stopsById,
                 ref1.tripIdx,
                 ref2.tripIdx
               );
-              if (!leg3Ref) continue;
+              if (!matched3) continue;
+              const { entry: leg3Ref, xferSec: xferSec2 } = matched3;
 
               const score =
                 leg3Ref.destArrTime +
@@ -1053,7 +1116,8 @@ export function computeRouteToStation(
   index: LiveTripIndex,
   stationById: Map<string, Station>,
   nowSec: number,
-  transferWalkSec?: Record<string, number>
+  transferWalkSec?: Record<string, number>,
+  stopsById?: Record<string, ParentStop>
 ): DestinationRouteResult {
   const destStation = stationById.get(destStationId);
   if (!destStation || sortedStations.length === 0) {
@@ -1129,6 +1193,7 @@ export function computeRouteToStation(
       destReach,
       allowTwoTransfer: false,
       transferWalkSec,
+      stopsById,
     }).filter((it) => !isBacktrackTransfer(it, walk.durationSec, walkByStation));
     if (itins.length > 0) {
       rawOptions.push(...makeStationOptions(station, walk, itins));
@@ -1169,6 +1234,7 @@ export function computeRouteToStation(
             destReach: alightReach,
             allowTwoTransfer: false,
             transferWalkSec,
+            stopsById,
           }).filter(
             (it) =>
               !isBacktrackTransfer(it, walk.durationSec, walkByStation) &&
@@ -1197,6 +1263,7 @@ export function computeRouteToStation(
         destReach,
         allowTwoTransfer: true,
         transferWalkSec,
+        stopsById,
       }).filter((it) => !isBacktrackTransfer(it, walk.durationSec, walkByStation));
       if (itins.length > 0) {
         rawOptions.push(...makeStationOptions(station, walk, itins));
@@ -1231,6 +1298,7 @@ export function computeRouteToStation(
       destReach,
       allowTwoTransfer: true,
       transferWalkSec,
+      stopsById,
     });
     if (alt.length > 0) {
       return {
@@ -1260,7 +1328,8 @@ export function computeDestinationRoute(
   index: LiveTripIndex,
   stationById: Map<string, Station>,
   nowSec: number,
-  transferWalkSec?: Record<string, number>
+  transferWalkSec?: Record<string, number>,
+  stopsById?: Record<string, ParentStop>
 ): DestinationRouteResult {
   return computeRouteToStation(
     dest.stationId,
@@ -1269,6 +1338,7 @@ export function computeDestinationRoute(
     index,
     stationById,
     nowSec,
-    transferWalkSec
+    transferWalkSec,
+    stopsById
   );
 }

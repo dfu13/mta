@@ -305,6 +305,7 @@ export async function fetchLiveMtaSnapshot(
             if (!prev || prev.stationId !== st.stationId) {
               tripStops.push({
                 stationId: st.stationId,
+                parentStopId: st.parentId,
                 arrTime: st.arrTime,
                 depTime: st.depTime,
               });

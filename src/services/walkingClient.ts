@@ -187,3 +187,159 @@ export async function fetchPedestrianWalkMatrix(
     if (signal) signal.removeEventListener('abort', onParentAbort);
   }
 }
+
+const VALHALLA_ROUTE_URL = 'https://valhalla1.openstreetmap.de/route';
+const MAX_PATH_CACHE = 80;
+
+export interface PedestrianWalkPath {
+  coords: [number, number][]; // [lon, lat][] following OSM streets
+  distanceMiles: number;
+  durationSec: number;
+}
+
+export interface ActiveNavWalkPaths {
+  initial?: PedestrianWalkPath;
+  transfers: Record<number, PedestrianWalkPath>;
+  final?: PedestrianWalkPath;
+}
+
+const walkPathCache = new Map<string, PedestrianWalkPath>();
+
+/**
+ * Decodes Valhalla's default precision-6 encoded polyline into GeoJSON [lon, lat] pairs.
+ */
+export function decodeValhallaPolyline6(encoded: string): [number, number][] {
+  const coords: [number, number][] = [];
+  let index = 0;
+  let lat = 0;
+  let lon = 0;
+  const len = encoded.length;
+
+  while (index < len) {
+    let shift = 0;
+    let result = 0;
+    let byte = 0;
+    do {
+      byte = encoded.charCodeAt(index++) - 63;
+      result |= (byte & 0x1f) << shift;
+      shift += 5;
+    } while (byte >= 0x20 && index < len);
+    lat += result & 1 ? ~(result >> 1) : result >> 1;
+
+    shift = 0;
+    result = 0;
+    do {
+      byte = encoded.charCodeAt(index++) - 63;
+      result |= (byte & 0x1f) << shift;
+      shift += 5;
+    } while (byte >= 0x20 && index < len);
+    lon += result & 1 ? ~(result >> 1) : result >> 1;
+
+    coords.push([lon / 1e6, lat / 1e6]);
+  }
+  return coords;
+}
+
+function walkPathCacheKey(fromLat: number, fromLon: number, toLat: number, toLon: number): string {
+  return `${fromLat.toFixed(4)},${fromLon.toFixed(4)}->${toLat.toFixed(4)},${toLon.toFixed(4)}`;
+}
+
+/**
+ * Fetches an exact OSM street-grid pedestrian walking path (geometry + time + distance)
+ * from Valhalla's `/route` API, cached in memory per endpoint pair.
+ */
+export async function fetchPedestrianWalkPath(
+  fromLat: number,
+  fromLon: number,
+  toLat: number,
+  toLon: number,
+  signal?: AbortSignal
+): Promise<PedestrianWalkPath | null> {
+  if (haversineMiles(fromLat, fromLon, toLat, toLon) < 0.015) {
+    return null;
+  }
+  const key = walkPathCacheKey(fromLat, fromLon, toLat, toLon);
+  const cached = walkPathCache.get(key);
+  if (cached) return cached;
+  if (Date.now() < errorCooldownUntilMs) return null;
+
+  const controller = new AbortController();
+  const onParentAbort = () => controller.abort();
+  if (signal) {
+    if (signal.aborted) return null;
+    signal.addEventListener('abort', onParentAbort, { once: true });
+  }
+  const timer = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+
+  try {
+    const res = await fetch(VALHALLA_ROUTE_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: controller.signal,
+      body: JSON.stringify({
+        locations: [
+          { lat: Number(fromLat.toFixed(6)), lon: Number(fromLon.toFixed(6)) },
+          { lat: Number(toLat.toFixed(6)), lon: Number(toLon.toFixed(6)) },
+        ],
+        costing: 'pedestrian',
+        costing_options: {
+          pedestrian: {
+            use_ferry: 0,
+            walking_speed: 5.0,
+          },
+        },
+        directions_options: { units: 'miles' },
+      }),
+    });
+
+    if (!res.ok) {
+      return null;
+    }
+
+    const json = (await res.json()) as {
+      trip?: {
+        summary?: { time?: number; length?: number };
+        legs?: Array<{ shape?: string }>;
+      };
+    };
+
+    const shape = json.trip?.legs?.[0]?.shape;
+    const time = json.trip?.summary?.time;
+    const length = json.trip?.summary?.length;
+    if (!shape || typeof time !== 'number' || typeof length !== 'number') {
+      return null;
+    }
+
+    const decoded = decodeValhallaPolyline6(shape);
+    if (decoded.length < 2) return null;
+
+    // Anchor start & end to exact origin/station points if sidewalk snap is slightly offset
+    const coords: [number, number][] = [];
+    if (haversineMiles(fromLat, fromLon, decoded[0][1], decoded[0][0]) > 0.004) {
+      coords.push([fromLon, fromLat]);
+    }
+    coords.push(...decoded);
+    const last = decoded[decoded.length - 1];
+    if (haversineMiles(toLat, toLon, last[1], last[0]) > 0.004) {
+      coords.push([toLon, toLat]);
+    }
+
+    const result: PedestrianWalkPath = {
+      coords,
+      distanceMiles: Math.max(0, length),
+      durationSec: Math.max(30, Math.round(time)),
+    };
+
+    if (walkPathCache.size >= MAX_PATH_CACHE) {
+      const oldest = walkPathCache.keys().next().value;
+      if (oldest !== undefined) walkPathCache.delete(oldest);
+    }
+    walkPathCache.set(key, result);
+    return result;
+  } catch {
+    return null;
+  } finally {
+    window.clearTimeout(timer);
+    if (signal) signal.removeEventListener('abort', onParentAbort);
+  }
+}

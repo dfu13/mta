@@ -12,10 +12,12 @@ import {
   MapPin,
   X,
 } from 'lucide-react';
-import type { LiveTrain, Station } from '../types';
+import type { LiveTrain, ParentStop, Station } from '../types';
 import type { LiveClientSnapshot } from '../services/mtaClient';
+import type { ActiveNavWalkPaths } from '../services/walkingClient';
 import {
-  getTransferWalkMinutes,
+  getInComplexTransferSeconds,
+  getTransferSeconds,
   type DestinationOption,
   type RouteLeg,
 } from '../utils/destinations';
@@ -33,7 +35,9 @@ interface RouteNavigationViewProps {
   destStation: Station;
   destinationLabel?: string;
   allStationsById: Map<string, Station>;
+  stopsById?: Record<string, ParentStop>;
   transferWalkSec?: Record<string, number>;
+  walkPaths?: ActiveNavWalkPaths | null;
   liveData: LiveClientSnapshot | null;
   userLocation: UserLocation | null;
   nowMs: number;
@@ -51,7 +55,9 @@ export function RouteNavigationView({
   destStation,
   destinationLabel,
   allStationsById,
+  stopsById,
   transferWalkSec,
+  walkPaths,
   liveData,
   userLocation,
   nowMs,
@@ -94,11 +100,29 @@ export function RouteNavigationView({
     return null;
   };
 
+  // Refine walk durations & distances with exact street-grid Valhalla /route results once resolved
+  const initialWalkSec = walkPaths?.initial?.durationSec ?? option.originWalkSec;
+  const initialWalkMiles = walkPaths?.initial?.distanceMiles ?? option.originDistanceMiles;
+  const initialWalkMin = Math.max(1, Math.round(initialWalkSec / 60));
+
+  const lastLeg = option.legs[option.legs.length - 1];
+  const hasFinalWalk = Boolean(option.alightStation && option.finalWalkMinutes);
+  const finalWalkSec = hasFinalWalk
+    ? walkPaths?.final?.durationSec ?? option.finalWalkSec ?? (option.finalWalkMinutes ?? 1) * 60
+    : 0;
+  const finalWalkMiles = hasFinalWalk
+    ? walkPaths?.final?.distanceMiles ?? option.finalWalkMiles
+    : undefined;
+  const finalWalkMin = hasFinalWalk ? Math.max(1, Math.round(finalWalkSec / 60)) : 0;
+  const effectiveArriveTime = hasFinalWalk
+    ? lastLeg.arriveTime + finalWalkSec
+    : option.arriveTime;
+
   const nowSec = Math.floor(nowMs / 1000);
-  const leaveInSec = option.departTime - option.originWalkSec - nowSec;
+  const leaveInSec = option.departTime - initialWalkSec - nowSec;
   const totalWithWalkMin = Math.max(
     1,
-    Math.round((option.originWalkSec + Math.max(60, option.arriveTime - option.departTime)) / 60)
+    Math.round((initialWalkSec + Math.max(60, effectiveArriveTime - option.departTime)) / 60)
   );
   const transferCount = Math.max(0, option.legs.length - 1);
 
@@ -114,16 +138,16 @@ export function RouteNavigationView({
     const leaveMin = Math.round(leaveInSec / 60);
     leaveTone = 'upcoming';
     leaveHeadline = `Leave in ${leaveMin} min`;
-    leaveDetail = `${option.walkMinutes} min walk to catch the ${formatClockTime(option.departTime)} train`;
+    leaveDetail = `${initialWalkMin} min walk to catch the ${formatClockTime(option.departTime)} train`;
   } else if (leaveInSec >= -45) {
     leaveTone = 'now';
     leaveHeadline = 'Leave now';
-    leaveDetail = `${option.walkMinutes} min walk to catch the ${formatClockTime(option.departTime)} train`;
+    leaveDetail = `${initialWalkMin} min walk to catch the ${formatClockTime(option.departTime)} train`;
   } else {
     const depMin = Math.max(1, Math.round((option.departTime - nowSec) / 60));
     leaveTone = 'hurry';
     leaveHeadline = `Tight connection · leaves in ${depMin} min`;
-    leaveDetail = `${option.walkMinutes} min walk to ${option.originStation.name}`;
+    leaveDetail = `${initialWalkMin} min walk to ${option.originStation.name}`;
   }
 
   const toggleStops = (idx: number) => {
@@ -178,9 +202,9 @@ export function RouteNavigationView({
         <h2 className="nav-hero-title">To {destStation.name}</h2>
 
         <div className="nav-hero-chain">
-          <span className="nav-chain-walk" title={`${option.walkMinutes} min walk to ${option.originStation.name}`}>
+          <span className="nav-chain-walk" title={`${initialWalkMin} min walk to ${option.originStation.name}`}>
             <Footprints size={13} />
-            <span>{option.walkMinutes}m</span>
+            <span>{initialWalkMin}m</span>
           </span>
           {option.legs.map((leg, idx) => (
             <span key={`${leg.tripId}-${idx}`} className="nav-chain-step">
@@ -188,15 +212,15 @@ export function RouteNavigationView({
               <RouteBullet routeId={leg.routeId} size="sm" />
             </span>
           ))}
-          {option.alightStation && option.finalWalkMinutes && (
+          {option.alightStation && hasFinalWalk && (
             <span className="nav-chain-step">
               <ChevronRight size={12} className="dest-itin-chevron" aria-hidden="true" />
               <span
                 className="nav-chain-walk"
-                title={`${option.finalWalkMinutes} min walk from ${option.alightStation.name} to ${destStation.name}`}
+                title={`${finalWalkMin} min walk from ${option.alightStation.name} to ${destStation.name}`}
               >
                 <Footprints size={13} />
-                <span>{option.finalWalkMinutes}m</span>
+                <span>{finalWalkMin}m</span>
               </span>
             </span>
           )}
@@ -211,7 +235,7 @@ export function RouteNavigationView({
             </span>
           </span>
           <span className="nav-metric-pill">
-            {option.connectionTiming ? '~Arrive' : 'Arrive'} {formatClockTime(option.arriveTime)}
+            {option.connectionTiming ? '~Arrive' : 'Arrive'} {formatClockTime(effectiveArriveTime)}
           </span>
           <span className="nav-metric-pill">
             {transferCount === 0
@@ -254,11 +278,11 @@ export function RouteNavigationView({
                     {option.originStation.name}
                   </button>
                 </span>
-                <span className="nav-step-time">{option.walkMinutes} min</span>
+                <span className="nav-step-time">{initialWalkMin} min</span>
               </div>
               <div className="nav-step-meta">
                 {userLocation?.simulated ? 'From Midtown preview' : 'From your location'} &middot;{' '}
-                {formatDistance(option.originDistanceMiles, option.originWalkSec)}
+                {formatDistance(initialWalkMiles, initialWalkSec)}
               </div>
             </div>
           </li>
@@ -282,13 +306,29 @@ export function RouteNavigationView({
               nextLeg !== null &&
               (isSameStationTransfer ||
                 Boolean(fromStationObj?.inSystemTransfers?.includes(nextLeg.fromStationId)));
-            const transferWaitMin = nextLeg
-              ? Math.max(1, Math.round((nextLeg.departTime - leg.arriveTime) / 60))
+            const transferGapSec = nextLeg
+              ? Math.max(0, nextLeg.departTime - leg.arriveTime)
               : 0;
-            const transferWalkMin =
-              nextLeg && fromStationObj && toNextStationObj && !isSameStationTransfer
-                ? getTransferWalkMinutes(fromStationObj, toNextStationObj, transferWalkSec)
-                : 0;
+            const routedXferWalk = walkPaths?.transfers[legIdx];
+            const transferWalkSecEst = nextLeg
+              ? isSameStationTransfer
+                ? getInComplexTransferSeconds(
+                    leg.toParentStopId,
+                    nextLeg.fromParentStopId,
+                    stopsById
+                  )
+                : routedXferWalk
+                  ? routedXferWalk.durationSec
+                  : getTransferSeconds(fromStationObj, toNextStationObj, transferWalkSec)
+              : 0;
+            const transferWalkMin = nextLeg ? Math.max(1, Math.round(transferWalkSecEst / 60)) : 0;
+            const waitAfterWalkMin = nextLeg
+              ? Math.max(0, Math.round((transferGapSec - transferWalkSecEst) / 60))
+              : 0;
+            const transferTimingText =
+              waitAfterWalkMin > 0
+                ? `~${transferWalkMin} min walk + ~${waitAfterWalkMin} min wait`
+                : `~${transferWalkMin} min walk + <1 min wait`;
 
             return (
               <li key={`${leg.tripId}-${legIdx}`} className="nav-leg-group">
@@ -440,16 +480,15 @@ export function RouteNavigationView({
                                 : `Walk to ${nextLeg.fromStationName}`}
                             </div>
                             <div className="nav-transfer-sub">
-                              {isFreeUnderground
-                                ? `Free underground transfer · ~${transferWaitMin} min wait`
-                                : `~${transferWalkMin} min walk · ${transferWaitMin} min until next train · Out-of-system`}
+                              {transferTimingText} &middot;{' '}
+                              {isFreeUnderground ? 'Free underground transfer' : 'Out-of-system'}
                             </div>
                           </div>
                         </div>
                       </div>
                     </div>
                   </>
-                ) : option.alightStation && option.finalWalkMinutes ? (
+                ) : option.alightStation && hasFinalWalk ? (
                   <>
                     <div className="nav-step nav-step-exit">
                       <div className="nav-rail-col" aria-hidden="true">
@@ -483,9 +522,10 @@ export function RouteNavigationView({
                               Walk to {destStation.name}
                             </div>
                             <div className="nav-transfer-sub">
-                              ~{option.finalWalkMinutes} min walk
-                              {option.finalWalkMiles !== undefined && option.finalWalkSec !== undefined
-                                ? ` · ${formatDistance(option.finalWalkMiles, option.finalWalkSec)}`
+                              {walkPaths?.final ? '' : '~'}
+                              {finalWalkMin} min walk
+                              {finalWalkMiles !== undefined
+                                ? ` · ${formatDistance(finalWalkMiles, finalWalkSec)}`
                                 : ''}
                             </div>
                           </div>
@@ -512,7 +552,7 @@ export function RouteNavigationView({
                             </button>
                           </span>
                           <span className="nav-step-time strong">
-                            {formatClockTime(option.arriveTime)}
+                            {formatClockTime(effectiveArriveTime)}
                           </span>
                         </div>
                         <div className="nav-step-meta">
@@ -541,7 +581,7 @@ export function RouteNavigationView({
                           </button>
                         </span>
                         <span className="nav-step-time strong">
-                          {formatClockTime(option.arriveTime)}
+                          {formatClockTime(effectiveArriveTime)}
                         </span>
                       </div>
                       <div className="nav-step-meta">

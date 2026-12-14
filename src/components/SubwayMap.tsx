@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import type { LiveTrain, Station, StaticSubwayData } from '../types';
+import type { ActiveNavWalkPaths } from '../services/walkingClient';
 import type { DestinationOption } from '../utils/destinations';
 import {
   createHeadingArrowSprite,
@@ -27,6 +28,7 @@ interface SubwayMapProps {
   selectedTrainId: string | null;
   activeRoute?: DestinationOption | null;
   activeRouteDest?: Station | null;
+  activeRouteWalkPaths?: ActiveNavWalkPaths | null;
   favoriteIds: Set<string>;
   activeLineFilter: string | null;
   userLocation: UserLocation | null;
@@ -190,6 +192,7 @@ function buildTrainsGeoJson(
 function buildActiveRouteGeoJson(
   activeRoute: DestinationOption | null | undefined,
   activeRouteDest: Station | null | undefined,
+  walkPaths: ActiveNavWalkPaths | null | undefined,
   staticData: StaticSubwayData | null,
   userLocation: UserLocation | null
 ) {
@@ -214,39 +217,52 @@ function buildActiveRouteGeoJson(
   }
 
   const stationMap = new Map(staticData.stations.map((s) => [s.id, s]));
+  const stopsMap = staticData.stops;
 
-  // Initial walk from user location to origin station
-  if (userLocation) {
-    const startPt: [number, number] = [userLocation.lon, userLocation.lat];
-    const originPt: [number, number] = [activeRoute.originStation.lon, activeRoute.originStation.lat];
-    lineFeatures.push({
-      type: 'Feature',
-      properties: { kind: 'walk', color: '#0062CF' },
-      geometry: { type: 'LineString', coordinates: [startPt, originPt] },
-    });
-    allCoords.push(startPt, originPt);
-  }
+  const resolveStopPoint = (
+    parentStopId: string | undefined,
+    stationId: string
+  ): { id: string; lon: number; lat: number } | null => {
+    if (parentStopId && stopsMap[parentStopId]) {
+      const ps = stopsMap[parentStopId];
+      return { id: parentStopId, lon: ps.lon, lat: ps.lat };
+    }
+    const st = stationMap.get(stationId);
+    if (!st) return null;
+    return { id: st.stopIds[0] ?? st.id, lon: st.lon, lat: st.lat };
+  };
 
-  for (let i = 0; i < activeRoute.legs.length; i++) {
-    const leg = activeRoute.legs[i];
+  // Pre-build every transit leg's exact platform-anchored polyline so transfers & walks connect seamlessly
+  const builtLegs: Array<{
+    leg: (typeof activeRoute.legs)[number];
+    color: string;
+    coords: [number, number][];
+    startPt: [number, number] | null;
+    endPt: [number, number] | null;
+  }> = [];
+
+  for (const leg of activeRoute.legs) {
     const color = ROUTE_COLORS[leg.routeId]?.bg ?? '#0062CF';
-    const stopSeq =
+    const stopEntries =
       leg.stops && leg.stops.length >= 2
-        ? leg.stops.map((s) => s.stationId)
-        : [leg.fromStationId, leg.toStationId];
+        ? leg.stops.map((s) => ({ parentStopId: s.parentStopId, stationId: s.stationId }))
+        : [
+            { parentStopId: leg.fromParentStopId, stationId: leg.fromStationId },
+            { parentStopId: leg.toParentStopId, stationId: leg.toStationId },
+          ];
 
     const legCoords: [number, number][] = [];
-    for (let k = 0; k < stopSeq.length - 1; k++) {
-      const stA = stationMap.get(stopSeq[k]);
-      const stB = stationMap.get(stopSeq[k + 1]);
-      if (!stA || !stB) continue;
+    for (let k = 0; k < stopEntries.length - 1; k++) {
+      const pA = resolveStopPoint(stopEntries[k].parentStopId, stopEntries[k].stationId);
+      const pB = resolveStopPoint(stopEntries[k + 1].parentStopId, stopEntries[k + 1].stationId);
+      if (!pA || !pB) continue;
       const resolved = resolveTrackPolyline(
-        stA.stopIds[0] ?? stA.id,
-        stB.stopIds[0] ?? stB.id,
-        stA.lon,
-        stA.lat,
-        stB.lon,
-        stB.lat,
+        pA.id,
+        pB.id,
+        pA.lon,
+        pA.lat,
+        pB.lon,
+        pB.lat,
         staticData,
         leg.routeId
       );
@@ -255,8 +271,8 @@ function buildActiveRouteGeoJson(
           ? [...resolved.pts].reverse()
           : resolved.pts
         : [
-            [stA.lon, stA.lat],
-            [stB.lon, stB.lat],
+            [pA.lon, pA.lat],
+            [pB.lon, pB.lat],
           ];
       for (const pt of segPts) {
         if (
@@ -269,6 +285,38 @@ function buildActiveRouteGeoJson(
       }
     }
 
+    const fallbackStart = resolveStopPoint(leg.fromParentStopId, leg.fromStationId);
+    const fallbackEnd = resolveStopPoint(leg.toParentStopId, leg.toStationId);
+    const startPt: [number, number] | null =
+      legCoords[0] ?? (fallbackStart ? [fallbackStart.lon, fallbackStart.lat] : null);
+    const endPt: [number, number] | null =
+      legCoords[legCoords.length - 1] ?? (fallbackEnd ? [fallbackEnd.lon, fallbackEnd.lat] : null);
+
+    builtLegs.push({ leg, color, coords: legCoords, startPt, endPt });
+  }
+
+  // Initial walk from user location to first leg's exact boarding platform (follows OSM streets once resolved)
+  if (userLocation) {
+    const startPt: [number, number] = [userLocation.lon, userLocation.lat];
+    const originPt: [number, number] = builtLegs[0]?.startPt ?? [
+      activeRoute.originStation.lon,
+      activeRoute.originStation.lat,
+    ];
+    const walkCoords =
+      walkPaths?.initial?.coords && walkPaths.initial.coords.length >= 2
+        ? walkPaths.initial.coords
+        : [startPt, originPt];
+    lineFeatures.push({
+      type: 'Feature',
+      properties: { kind: 'walk', color: '#0062CF' },
+      geometry: { type: 'LineString', coordinates: walkCoords },
+    });
+    for (const pt of walkCoords) allCoords.push(pt);
+  }
+
+  for (let i = 0; i < builtLegs.length; i++) {
+    const { leg, color, coords: legCoords, startPt, endPt } = builtLegs[i];
+
     if (legCoords.length >= 2) {
       lineFeatures.push({
         type: 'Feature',
@@ -278,72 +326,80 @@ function buildActiveRouteGeoJson(
       for (const pt of legCoords) allCoords.push(pt);
     }
 
-    const fromSt = stationMap.get(leg.fromStationId);
-    const toSt = stationMap.get(leg.toStationId);
-    if (fromSt) {
+    if (startPt) {
       waypointFeatures.push({
         type: 'Feature',
         properties: { role: i === 0 ? 'board' : 'transfer', color },
-        geometry: { type: 'Point', coordinates: [fromSt.lon, fromSt.lat] },
+        geometry: { type: 'Point', coordinates: startPt },
       });
-      allCoords.push([fromSt.lon, fromSt.lat]);
+      allCoords.push(startPt);
     }
 
-    // Walking transfer segment if changing stations between legs
-    if (i < activeRoute.legs.length - 1) {
-      const nextLeg = activeRoute.legs[i + 1];
-      const nextFromSt = stationMap.get(nextLeg.fromStationId);
-      if (toSt && nextFromSt && toSt.id !== nextFromSt.id) {
-        lineFeatures.push({
-          type: 'Feature',
-          properties: { kind: 'walk', color: '#475569' },
-          geometry: {
-            type: 'LineString',
-            coordinates: [
-              [toSt.lon, toSt.lat],
-              [nextFromSt.lon, nextFromSt.lat],
-            ],
-          },
-        });
+    // Transfer connector between Leg i's actual exit platform and Leg i+1's actual boarding platform
+    // (covers both out-of-system street walks and long in-complex passageways like Port Authority A27 -> Times Sq 725!)
+    if (i < builtLegs.length - 1) {
+      const nextBuilt = builtLegs[i + 1];
+      const nextStartPt = nextBuilt.startPt;
+      if (endPt && nextStartPt) {
+        const gapDeg = Math.hypot((nextStartPt[0] - endPt[0]) * 0.76, nextStartPt[1] - endPt[1]);
+        const isDistinctPlatforms = gapDeg > 0.00022; // > ~25m apart
+        if (isDistinctPlatforms) {
+          const xferCoords =
+            walkPaths?.transfers[i]?.coords && walkPaths.transfers[i].coords.length >= 2
+              ? walkPaths.transfers[i].coords
+              : [endPt, nextStartPt];
+          lineFeatures.push({
+            type: 'Feature',
+            properties: {
+              kind: 'walk',
+              color: leg.toStationId === nextBuilt.leg.fromStationId ? '#475569' : '#0062CF',
+            },
+            geometry: { type: 'LineString', coordinates: xferCoords },
+          });
+          for (const pt of xferCoords) allCoords.push(pt);
+        }
       }
-      if (toSt) {
+      if (endPt) {
         waypointFeatures.push({
           type: 'Feature',
           properties: { role: 'transfer', color },
-          geometry: { type: 'Point', coordinates: [toSt.lon, toSt.lat] },
+          geometry: { type: 'Point', coordinates: endPt },
         });
       }
-    } else if (toSt) {
-      if (activeRoute.alightStation && activeRouteDest && toSt.id !== activeRouteDest.id) {
+    } else if (endPt) {
+      if (
+        activeRoute.alightStation &&
+        activeRouteDest &&
+        leg.toStationId !== activeRouteDest.id
+      ) {
         waypointFeatures.push({
           type: 'Feature',
           properties: { role: 'transfer', color },
-          geometry: { type: 'Point', coordinates: [toSt.lon, toSt.lat] },
+          geometry: { type: 'Point', coordinates: endPt },
         });
+        const finalWalkCoords =
+          walkPaths?.final?.coords && walkPaths.final.coords.length >= 2
+            ? walkPaths.final.coords
+            : [endPt, [activeRouteDest.lon, activeRouteDest.lat] as [number, number]];
         lineFeatures.push({
           type: 'Feature',
           properties: { kind: 'walk', color: '#0062CF' },
-          geometry: {
-            type: 'LineString',
-            coordinates: [
-              [toSt.lon, toSt.lat],
-              [activeRouteDest.lon, activeRouteDest.lat],
-            ],
-          },
+          geometry: { type: 'LineString', coordinates: finalWalkCoords },
         });
         waypointFeatures.push({
           type: 'Feature',
           properties: { role: 'arrive', color: '#111318' },
           geometry: { type: 'Point', coordinates: [activeRouteDest.lon, activeRouteDest.lat] },
         });
-        allCoords.push([toSt.lon, toSt.lat], [activeRouteDest.lon, activeRouteDest.lat]);
+        for (const pt of finalWalkCoords) allCoords.push(pt);
+        allCoords.push(endPt, [activeRouteDest.lon, activeRouteDest.lat]);
       } else {
         waypointFeatures.push({
           type: 'Feature',
           properties: { role: 'arrive', color: '#111318' },
-          geometry: { type: 'Point', coordinates: [toSt.lon, toSt.lat] },
+          geometry: { type: 'Point', coordinates: endPt },
         });
-        allCoords.push([toSt.lon, toSt.lat]);
+        allCoords.push(endPt);
       }
     }
   }
@@ -362,6 +418,7 @@ export function SubwayMap({
   selectedTrainId,
   activeRoute,
   activeRouteDest,
+  activeRouteWalkPaths,
   favoriteIds,
   activeLineFilter,
   userLocation,
@@ -1058,7 +1115,8 @@ export function SubwayMap({
     }
   }, [mapReady, userLocation]);
 
-  // Render highlighted active navigation route & fit map bounds to frame the entire journey
+  // Render highlighted active navigation route & fit map bounds once per opened route
+  const lastFittedRouteRef = useRef<DestinationOption | null>(null);
   useEffect(() => {
     if (!mapReady || !mapRef.current) return;
     const lineSrc = mapRef.current.getSource('nav-route-lines') as
@@ -1068,11 +1126,23 @@ export function SubwayMap({
       | maplibregl.GeoJSONSource
       | undefined;
 
-    const built = buildActiveRouteGeoJson(activeRoute, activeRouteDest, staticData, userLocation);
+    const built = buildActiveRouteGeoJson(
+      activeRoute,
+      activeRouteDest,
+      activeRouteWalkPaths,
+      staticData,
+      userLocation
+    );
     lineSrc?.setData(built.lines);
     wpSrc?.setData(built.waypoints);
 
-    if (activeRoute && built.coords.length >= 2) {
+    if (!activeRoute) {
+      lastFittedRouteRef.current = null;
+      return;
+    }
+
+    if (lastFittedRouteRef.current !== activeRoute && built.coords.length >= 2) {
+      lastFittedRouteRef.current = activeRoute;
       const bounds = new maplibregl.LngLatBounds();
       for (const pt of built.coords) {
         bounds.extend(pt);
@@ -1087,7 +1157,7 @@ export function SubwayMap({
         essential: true,
       });
     }
-  }, [mapReady, activeRoute, activeRouteDest, staticData, userLocation]);
+  }, [mapReady, activeRoute, activeRouteDest, activeRouteWalkPaths, staticData, userLocation]);
 
   // Handle smooth flyTo requests (deduplicated by nonce so changing activeRoute/selection never replays a stale flyTo)
   const lastFlyNonceRef = useRef<number | null>(null);

@@ -230,6 +230,7 @@ export interface SavedDestination {
 
 export interface LiveTripStop {
   stationId: string;
+  parentStopId?: string;
   arrTime: number;
   depTime: number;
 }
