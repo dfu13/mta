@@ -62,6 +62,23 @@ export interface ConnectorFeature {
   };
 }
 
+export interface StationAreaFeature {
+  type: 'Feature';
+  properties: {
+    stationId: string;
+    name: string;
+    isComplex: number;
+    isPath: number;
+  };
+  geometry: {
+    type: 'Polygon';
+    coordinates: [number, number][][];
+  };
+}
+
+/** Compact entrance tuple: [lon, lat, stationId, kind (0=entry, 1=ADA elevator/ramp, 2=exit-only), label] */
+export type SubwayEntranceTuple = [number, number, string, 0 | 1 | 2, string];
+
 export interface PathScheduledCorridor {
   id: string;
   routeId: string;
@@ -89,6 +106,10 @@ export interface StaticSubwayData {
     type: 'FeatureCollection';
     features: ConnectorFeature[];
   };
+  stationAreas?: {
+    type: 'FeatureCollection';
+    features: StationAreaFeature[];
+  };
   lines: {
     type: 'FeatureCollection';
     features: LineFeature[];
@@ -96,6 +117,7 @@ export interface StaticSubwayData {
   /** Precomputed OSM street-grid pedestrian walking seconds keyed by sorted "stationA|stationB" */
   transferWalkSec?: Record<string, number>;
   pathSchedule?: PathScheduleData;
+  entrances?: SubwayEntranceTuple[];
 }
 
 export interface WalkEstimate {

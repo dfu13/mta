@@ -3,14 +3,12 @@ import maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import type { LiveTrain, Station, StaticSubwayData } from '../types';
 import {
-  BUBBLE_GAP_CANVAS_PX,
-  BUBBLE_SLOT_CANVAS_PX,
   createHeadingArrowSprite,
-  createOverlapBubbleSprite,
-  createPathStopTriangleSprite,
+  createMtaLogoSprite,
+  createPathLogoSprite,
+  createSubwayEntranceSprite,
   createTrainSprite,
   interpolateTrainPose,
-  type OverlapBubbleVisualItem,
   ROUTE_COLORS,
   routeMatchesFilter,
 } from '../utils/transit';
@@ -37,112 +35,20 @@ interface SubwayMapProps {
 
 const NYC_CENTER: [number, number] = [-73.9845, 40.742];
 
-// Pure real-world geographic distance thresholds (meters), completely independent of map zoom
-const PATH_MTA_MERGE_METERS = 30; // groups truly stacked PATH+MTA stops (14 St, 23 St)
-const TRAIN_STATION_MERGE_METERS = 25; // groups trains physically right on top of a station platform
-const TRAIN_TRAIN_MERGE_METERS = 25; // groups trains physically overlapping on track
+// Only 23rd St (PATH_23S <-> D18, 3.8m apart) has stacked station centroids; nudge PATH badge cleanly beside MTA badge
+const STACKED_PATH_OFFSETS: Record<string, [number, number]> = {
+  PATH_23S: [30, 15],
+};
 
-const NYC_COS_LAT = Math.cos((40.74 * Math.PI) / 180);
-const METERS_PER_DEG_LAT = 111_320;
-const METERS_PER_DEG_LON = METERS_PER_DEG_LAT * NYC_COS_LAT;
-
-function geoDistMeters(lon1: number, lat1: number, lon2: number, lat2: number): number {
-  const dx = (lon2 - lon1) * METERS_PER_DEG_LON;
-  const dy = (lat2 - lat1) * METERS_PER_DEG_LAT;
-  return Math.hypot(dx, dy);
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
 }
 
-function interpolateStops(z: number, stops: ReadonlyArray<readonly [number, number]>): number {
-  if (z <= stops[0][0]) return stops[0][1];
-  for (let i = 1; i < stops.length; i++) {
-    const [z1, v1] = stops[i - 1];
-    const [z2, v2] = stops[i];
-    if (z <= z2) {
-      const t = (z - z1) / (z2 - z1);
-      return v1 + t * (v2 - v1);
-    }
-  }
-  return stops[stops.length - 1][1];
-}
-
-function getBubbleIconSize(zoom: number): number {
-  return interpolateStops(zoom, [
-    [10, 0.5],
-    [13, 0.72],
-    [16, 0.94],
-  ]);
-}
-
-type BubbleSlotItem =
-  | { kind: 'station'; station: Station }
-  | { kind: 'train'; train: LiveTrain }
-  | { kind: 'more'; count: number; allStations: Station[]; allTrains: LiveTrain[] };
-
-interface BubbleMeta {
-  id: string;
-  coords: [number, number];
-  slots: BubbleSlotItem[];
-  allStations: Station[];
-  allTrains: LiveTrain[];
-}
-
-interface BuiltScene {
-  stationsGeoJson: {
-    type: 'FeatureCollection';
-    features: Array<{
-      type: 'Feature';
-      properties: {
-        id: string;
-        name: string;
-        borough: string;
-        routesStr: string;
-        isHub: number;
-        isPath: number;
-        isFav: number;
-        isSelected: number;
-        matchesFilter: number;
-        inBubble: number;
-      };
-      geometry: { type: 'Point'; coordinates: [number, number] };
-    }>;
-  };
-  trainsGeoJson: {
-    type: 'FeatureCollection';
-    features: Array<{
-      type: 'Feature';
-      properties: {
-        tripId: string;
-        routeId: string;
-        destination: string;
-        status: string;
-        sprite: string;
-        bearing: number;
-        isSelected: number;
-        inBubble: number;
-      };
-      geometry: { type: 'Point'; coordinates: [number, number] };
-    }>;
-  };
-  bubblesGeoJson: {
-    type: 'FeatureCollection';
-    features: Array<{
-      type: 'Feature';
-      properties: {
-        bubbleId: string;
-        sprite: string;
-        slotCount: number;
-      };
-      geometry: { type: 'Point'; coordinates: [number, number] };
-    }>;
-  };
-  bubblesById: Map<string, BubbleMeta>;
-  spriteSpecs: Map<
-    string,
-    { items: OverlapBubbleVisualItem[]; highlight: 'default' | 'fav' | 'selected' }
-  >;
-}
-
-function buildStationLabelsGeoJson(
+function buildStationsGeoJson(
   stations: Station[],
   favoriteIds: Set<string>,
   selectedStationId: string | null,
@@ -153,15 +59,20 @@ function buildStationLabelsGeoJson(
     features: stations.map((st) => {
       const matches =
         !activeLineFilter || st.routes.some((r) => routeMatchesFilter(r, activeLineFilter));
+      const isPath = st.id.startsWith('PATH_');
       return {
         type: 'Feature' as const,
         properties: {
           id: st.id,
           name: st.name,
+          borough: st.borough,
+          routesStr: st.routes.join(' '),
           isHub: st.routes.length >= 3 || st.platforms.length > 1 ? 1 : 0,
+          isPath: isPath ? 1 : 0,
           isFav: favoriteIds.has(st.id) ? 1 : 0,
           isSelected: selectedStationId === st.id ? 1 : 0,
           matchesFilter: matches ? 1 : 0,
+          iconOffset: isPath ? STACKED_PATH_OFFSETS[st.id] ?? [0, 0] : ([0, 0] as [number, number]),
         },
         geometry: {
           type: 'Point' as const,
@@ -172,388 +83,99 @@ function buildStationLabelsGeoJson(
   };
 }
 
-function buildMapEntitiesScene(
+function buildStationAreasGeoJson(
   staticData: StaticSubwayData,
-  trains: LiveTrain[],
-  favoriteIds: Set<string>,
   selectedStationId: string | null,
-  selectedTrainId: string | null,
-  activeLineFilter: string | null,
-  nowSec: number
-): BuiltScene {
-  // 1. Enumerate all station platform nodes
-  interface PlatformNode {
-    idx: number;
-    station: Station;
-    lon: number;
-    lat: number;
-    isPath: boolean;
-    matchesFilter: boolean;
-    clusterId: number;
-  }
-
-  const platforms: PlatformNode[] = [];
-  for (const st of staticData.stations) {
-    const matches =
-      !activeLineFilter || st.routes.some((r) => routeMatchesFilter(r, activeLineFilter));
-    const isPath = st.id.startsWith('PATH_');
-    const pts = st.platforms && st.platforms.length > 0 ? st.platforms : [{ lat: st.lat, lon: st.lon }];
-    for (const p of pts) {
-      platforms.push({
-        idx: platforms.length,
-        station: st,
-        lon: p.lon,
-        lat: p.lat,
-        isPath,
-        matchesFilter: matches,
-        clusterId: -1,
-      });
-    }
-  }
-
-  interface Cluster {
-    id: number;
-    platformIndices: number[];
-    trainIndices: number[];
-    anchorLon: number;
-    anchorLat: number;
-  }
-
-  const clusters: Cluster[] = [];
-
-  // 2. Group physically co-located PATH + MTA station platforms (within PATH_MTA_MERGE_METERS)
-  const mtaPlatforms = platforms.filter((p) => !p.isPath && p.matchesFilter);
-  const pathPlatforms = platforms.filter((p) => p.isPath && p.matchesFilter);
-
-  for (const pp of pathPlatforms) {
-    let bestMta: PlatformNode | null = null;
-    let bestDist = PATH_MTA_MERGE_METERS;
-    for (const mp of mtaPlatforms) {
-      if (mp.clusterId !== -1) continue;
-      const d = geoDistMeters(pp.lon, pp.lat, mp.lon, mp.lat);
-      if (d <= bestDist) {
-        bestDist = d;
-        bestMta = mp;
-      }
-    }
-    if (bestMta) {
-      const cid = clusters.length;
-      pp.clusterId = cid;
-      bestMta.clusterId = cid;
-      clusters.push({
-        id: cid,
-        platformIndices: [bestMta.idx, pp.idx],
-        trainIndices: [],
-        anchorLon: (bestMta.lon + pp.lon) / 2,
-        anchorLat: (bestMta.lat + pp.lat) / 2,
-      });
-    }
-  }
-
-  // 3. Evaluate all visible live trains (deterministic order so slots never flicker)
-  const visibleTrains = (
-    activeLineFilter
-      ? trains.filter((t) => routeMatchesFilter(t.routeId, activeLineFilter))
-      : trains
-  ).sort((a, b) => {
-    if (a.tripId === selectedTrainId) return -1;
-    if (b.tripId === selectedTrainId) return 1;
-    return a.tripId < b.tripId ? -1 : a.tripId > b.tripId ? 1 : 0;
-  });
-
-  const trainPoses = visibleTrains.map((t) => interpolateTrainPose(t, nowSec, staticData));
-  const activePlatforms = platforms.filter((p) => p.matchesFilter);
-
-  // Spatial bucket grid (150m cells) for fast geographic proximity lookups
-  const CELL_LAT = 150 / METERS_PER_DEG_LAT;
-  const CELL_LON = 150 / METERS_PER_DEG_LON;
-  const platGrid = new Map<string, PlatformNode[]>();
-  for (const p of activePlatforms) {
-    const key = `${Math.floor(p.lon / CELL_LON)},${Math.floor(p.lat / CELL_LAT)}`;
-    let arr = platGrid.get(key);
-    if (!arr) {
-      arr = [];
-      platGrid.set(key, arr);
-    }
-    arr.push(p);
-  }
-
-  // Track train-only clusters separately for mid-block train-train overlaps
-  const trainOnlyClusters: Cluster[] = [];
-  const trainClusterId = new Array<number>(visibleTrains.length).fill(-1);
-
-  for (let ti = 0; ti < visibleTrains.length; ti++) {
-    const t = visibleTrains[ti];
-    const [tlon, tlat] = trainPoses[ti].coords;
-
-    // 3a. Check if train is at or within TRAIN_STATION_MERGE_METERS of a station platform
-    const gx = Math.floor(tlon / CELL_LON);
-    const gy = Math.floor(tlat / CELL_LAT);
-    let bestPlat: PlatformNode | null = null;
-    let bestPlatDist =
-      t.status === 'STOPPED_AT'
-        ? Math.max(TRAIN_STATION_MERGE_METERS, 35)
-        : TRAIN_STATION_MERGE_METERS;
-
-    for (let dx = -1; dx <= 1; dx++) {
-      for (let dy = -1; dy <= 1; dy++) {
-        const bucket = platGrid.get(`${gx + dx},${gy + dy}`);
-        if (!bucket) continue;
-        for (const p of bucket) {
-          const d = geoDistMeters(tlon, tlat, p.lon, p.lat);
-          if (d <= bestPlatDist) {
-            bestPlatDist = d;
-            bestPlat = p;
-          }
-        }
-      }
-    }
-
-    if (bestPlat) {
-      if (bestPlat.clusterId === -1) {
-        const cid = clusters.length;
-        bestPlat.clusterId = cid;
-        clusters.push({
-          id: cid,
-          platformIndices: [bestPlat.idx],
-          trainIndices: [ti],
-          anchorLon: bestPlat.lon,
-          anchorLat: bestPlat.lat,
-        });
-        trainClusterId[ti] = cid;
-      } else {
-        clusters[bestPlat.clusterId].trainIndices.push(ti);
-        trainClusterId[ti] = bestPlat.clusterId;
-      }
-      continue;
-    }
-
-    // 3b. Otherwise check if within TRAIN_TRAIN_MERGE_METERS of another mid-block train
-    let joined: Cluster | null = null;
-    let bestTrainDist = TRAIN_TRAIN_MERGE_METERS;
-    for (const tc of trainOnlyClusters) {
-      const d = geoDistMeters(tlon, tlat, tc.anchorLon, tc.anchorLat);
-      if (d <= bestTrainDist) {
-        bestTrainDist = d;
-        joined = tc;
-      }
-    }
-
-    if (joined) {
-      joined.trainIndices.push(ti);
-      const count = joined.trainIndices.length;
-      joined.anchorLon += (tlon - joined.anchorLon) / count;
-      joined.anchorLat += (tlat - joined.anchorLat) / count;
-      trainClusterId[ti] = joined.id;
-    } else {
-      const cid = clusters.length;
-      const cl: Cluster = {
-        id: cid,
-        platformIndices: [],
-        trainIndices: [ti],
-        anchorLon: tlon,
-        anchorLat: tlat,
-      };
-      clusters.push(cl);
-      trainOnlyClusters.push(cl);
-      trainClusterId[ti] = cid;
-    }
-  }
-
-  // 4. Materialize bubbles for every cluster containing >= 2 icons
-  const platformInBubble = new Uint8Array(platforms.length);
-  const trainInBubble = new Uint8Array(visibleTrains.length);
-  const bubblesById = new Map<string, BubbleMeta>();
-  const spriteSpecs = new Map<
-    string,
-    { items: OverlapBubbleVisualItem[]; highlight: 'default' | 'fav' | 'selected' }
-  >();
-  const bubbleFeatures: BuiltScene['bubblesGeoJson']['features'] = [];
-
-  for (const cl of clusters) {
-    const uniqueStations: Station[] = [];
-    const seenStIds = new Set<string>();
-    for (const pIdx of cl.platformIndices) {
-      const st = platforms[pIdx].station;
-      if (!seenStIds.has(st.id)) {
-        seenStIds.add(st.id);
-        uniqueStations.push(st);
-      }
-    }
-    // Order MTA station circle first, then PATH station triangle
-    uniqueStations.sort((a, b) => {
-      const ap = a.id.startsWith('PATH_') ? 1 : 0;
-      const bp = b.id.startsWith('PATH_') ? 1 : 0;
-      return ap - bp;
-    });
-
-    const clTrains = cl.trainIndices.map((idx) => visibleTrains[idx]);
-    const totalItems = uniqueStations.length + clTrains.length;
-    if (totalItems < 2) continue;
-
-    for (const pIdx of cl.platformIndices) platformInBubble[pIdx] = 1;
-    for (const tIdx of cl.trainIndices) trainInBubble[tIdx] = 1;
-
-    // Keep pills compact: stations first + up to 2 train bullets (or 1 + "+N" if 2 stations + multiple trains)
-    const maxTrainsShown = uniqueStations.length >= 2 ? 1 : 2;
-    const slots: BubbleSlotItem[] = [];
-    const visualItems: OverlapBubbleVisualItem[] = [];
-    let hasSelected = false;
-    let hasFav = false;
-
-    for (const st of uniqueStations) {
-      const isSel = selectedStationId === st.id;
-      const isFav = favoriteIds.has(st.id);
-      if (isSel) hasSelected = true;
-      if (isFav) hasFav = true;
-      const state: 'default' | 'fav' | 'selected' = isSel ? 'selected' : isFav ? 'fav' : 'default';
-      slots.push({ kind: 'station', station: st });
-      visualItems.push({ kind: st.id.startsWith('PATH_') ? 'path' : 'mta', state });
-    }
-
-    const overflow = clTrains.length > maxTrainsShown;
-    const shownTrains = overflow ? clTrains.slice(0, maxTrainsShown) : clTrains;
-    for (const tr of shownTrains) {
-      const isSel = selectedTrainId === tr.tripId;
-      if (isSel) hasSelected = true;
-      slots.push({ kind: 'train', train: tr });
-      visualItems.push({ kind: 'train', routeId: tr.routeId, selected: isSel });
-    }
-
-    if (overflow) {
-      const hiddenCount = clTrains.length - shownTrains.length;
-      slots.push({
-        kind: 'more',
-        count: hiddenCount,
-        allStations: uniqueStations,
-        allTrains: clTrains,
-      });
-      visualItems.push({ kind: 'more', count: hiddenCount });
-    }
-
-    const highlight: 'default' | 'fav' | 'selected' = hasSelected
-      ? 'selected'
-      : hasFav
-        ? 'fav'
-        : 'default';
-
-    const spriteKey =
-      `pill|${highlight}|` +
-      visualItems
-        .map((vi) =>
-          vi.kind === 'mta' || vi.kind === 'path'
-            ? `${vi.kind}:${vi.state}`
-            : vi.kind === 'train'
-              ? `tr:${vi.routeId}${vi.selected ? ':s' : ''}`
-              : `more:${vi.count}`
-        )
-        .join('|');
-
-    if (!spriteSpecs.has(spriteKey)) {
-      spriteSpecs.set(spriteKey, { items: visualItems, highlight });
-    }
-
-    const bubbleId =
-      uniqueStations.length > 0
-        ? `st:${uniqueStations.map((s) => s.id).join('+')}@p${cl.platformIndices[0]}`
-        : `tr:${clTrains.map((t) => t.tripId).join('+')}`;
-    const coords: [number, number] = [cl.anchorLon, cl.anchorLat];
-    bubblesById.set(bubbleId, {
-      id: bubbleId,
-      coords,
-      slots,
-      allStations: uniqueStations,
-      allTrains: clTrains,
-    });
-
-    bubbleFeatures.push({
-      type: 'Feature',
-      properties: {
-        bubbleId,
-        sprite: spriteKey,
-        slotCount: slots.length,
-      },
-      geometry: {
-        type: 'Point',
-        coordinates: coords,
-      },
-    });
-  }
-
-  // 5. Build un-bubbled station & train GeoJSONs
-  const stationFeatures = platforms.map((p) => {
-    const st = p.station;
-    return {
-      type: 'Feature' as const,
-      properties: {
-        id: st.id,
-        name: st.name,
-        borough: st.borough,
-        routesStr: st.routes.join(' '),
-        isHub: st.routes.length >= 3 || st.platforms.length > 1 ? 1 : 0,
-        isPath: p.isPath ? 1 : 0,
-        isFav: favoriteIds.has(st.id) ? 1 : 0,
-        isSelected: selectedStationId === st.id ? 1 : 0,
-        matchesFilter: p.matchesFilter ? 1 : 0,
-        inBubble: platformInBubble[p.idx],
-      },
-      geometry: {
-        type: 'Point' as const,
-        coordinates: [p.lon, p.lat] as [number, number],
-      },
-    };
-  });
-
-  const trainFeatures = visibleTrains.map((t, idx) => {
-    const pose = trainPoses[idx];
-    const spriteKey = ROUTE_COLORS[t.routeId] ? `train-${t.routeId}` : 'train-S';
-    return {
-      type: 'Feature' as const,
-      properties: {
-        tripId: t.tripId,
-        routeId: t.routeId,
-        destination: t.destination,
-        status: t.status,
-        sprite: spriteKey,
-        bearing: pose.bearing,
-        isSelected: selectedTrainId === t.tripId ? 1 : 0,
-        inBubble: trainInBubble[idx],
-      },
-      geometry: {
-        type: 'Point' as const,
-        coordinates: pose.coords,
-      },
-    };
-  });
-
+  activeLineFilter: string | null
+) {
+  const stationMap = new Map(staticData.stations.map((s) => [s.id, s]));
+  const feats = staticData.stationAreas?.features ?? [];
   return {
-    stationsGeoJson: { type: 'FeatureCollection', features: stationFeatures },
-    trainsGeoJson: { type: 'FeatureCollection', features: trainFeatures },
-    bubblesGeoJson: { type: 'FeatureCollection', features: bubbleFeatures },
-    bubblesById,
-    spriteSpecs,
+    type: 'FeatureCollection' as const,
+    features: feats.map((f) => {
+      const st = stationMap.get(f.properties.stationId);
+      const matches =
+        !activeLineFilter ||
+        Boolean(st?.routes.some((r) => routeMatchesFilter(r, activeLineFilter)));
+      return {
+        ...f,
+        properties: {
+          ...f.properties,
+          isSelected: selectedStationId === f.properties.stationId ? 1 : 0,
+          matchesFilter: matches ? 1 : 0,
+        },
+      };
+    }),
   };
 }
 
-function escapeHtml(raw: string): string {
-  return raw
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+function buildEntrancesGeoJson(
+  staticData: StaticSubwayData,
+  activeLineFilter: string | null
+) {
+  const stationMap = new Map(staticData.stations.map((s) => [s.id, s]));
+  const list = staticData.entrances ?? [];
+  return {
+    type: 'FeatureCollection' as const,
+    features: list.map(([lon, lat, stationId, kind, label]) => {
+      const st = stationMap.get(stationId);
+      const matches =
+        !activeLineFilter ||
+        Boolean(st?.routes.some((r) => routeMatchesFilter(r, activeLineFilter)));
+      const sprite =
+        kind === 1 ? 'entrance-elevator' : kind === 2 ? 'entrance-exit' : 'entrance-entry';
+      return {
+        type: 'Feature' as const,
+        properties: {
+          stationId,
+          stationName: st?.name ?? '',
+          label,
+          sprite,
+          matchesFilter: matches ? 1 : 0,
+        },
+        geometry: {
+          type: 'Point' as const,
+          coordinates: [lon, lat],
+        },
+      };
+    }),
+  };
 }
 
-function formatStationRoutesTooltip(routes: string[]): string {
-  return routes
-    .map((r) => (r.startsWith('PATH') ? 'PATH' : r))
-    .filter((v, i, arr) => arr.indexOf(v) === i)
-    .join(' ');
-}
+function buildTrainsGeoJson(
+  trains: LiveTrain[],
+  activeLineFilter: string | null,
+  selectedTrainId: string | null,
+  nowSec: number,
+  staticData?: StaticSubwayData | null
+) {
+  const filtered = activeLineFilter
+    ? trains.filter((t) => routeMatchesFilter(t.routeId, activeLineFilter))
+    : trains;
 
-function formatTrainStatusTooltip(status: string): string {
-  if (status === 'STOPPED_AT') return 'At station';
-  if (status === 'INCOMING_AT') return 'Approaching';
-  return 'In transit';
+  return {
+    type: 'FeatureCollection' as const,
+    features: filtered.map((t) => {
+      const pose = interpolateTrainPose(t, nowSec, staticData);
+      const spriteKey = ROUTE_COLORS[t.routeId] ? `train-${t.routeId}` : 'train-S';
+      return {
+        type: 'Feature' as const,
+        properties: {
+          tripId: t.tripId,
+          routeId: t.routeId,
+          destination: t.destination,
+          status: t.status,
+          sprite: spriteKey,
+          bearing: pose.bearing,
+          isSelected: selectedTrainId === t.tripId ? 1 : 0,
+        },
+        geometry: {
+          type: 'Point' as const,
+          coordinates: pose.coords,
+        },
+      };
+    }),
+  };
 }
 
 export function SubwayMap({
@@ -571,10 +193,7 @@ export function SubwayMap({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const userMarkerRef = useRef<maplibregl.Marker | null>(null);
-  const hoverPopupRef = useRef<maplibregl.Popup | null>(null);
-  const pickerPopupRef = useRef<maplibregl.Popup | null>(null);
-  const bubblesByIdRef = useRef<Map<string, BubbleMeta>>(new Map());
-  const registeredBubbleSpritesRef = useRef<Set<string>>(new Set());
+  const popupRef = useRef<maplibregl.Popup | null>(null);
   const [mapReady, setMapReady] = useState(false);
 
   const trainsRef = useRef<LiveTrain[]>(trains);
@@ -582,12 +201,6 @@ export function SubwayMap({
 
   const staticDataRef = useRef<StaticSubwayData | null>(staticData);
   staticDataRef.current = staticData;
-
-  const favoriteIdsRef = useRef<Set<string>>(favoriteIds);
-  favoriteIdsRef.current = favoriteIds;
-
-  const selectedStationIdRef = useRef<string | null>(selectedStationId);
-  selectedStationIdRef.current = selectedStationId;
 
   const activeFilterRef = useRef<string | null>(activeLineFilter);
   activeFilterRef.current = activeLineFilter;
@@ -629,25 +242,29 @@ export function SubwayMap({
         map.addImage('train-arrow', createHeadingArrowSprite(), { pixelRatio: 2 });
       }
       for (const variant of ['default', 'fav', 'selected'] as const) {
-        const key = `path-stop-${variant}`;
+        if (!map.hasImage(`mta-logo-${variant}`)) {
+          map.addImage(`mta-logo-${variant}`, createMtaLogoSprite(variant), { pixelRatio: 2 });
+        }
+        if (!map.hasImage(`path-logo-${variant}`)) {
+          map.addImage(`path-logo-${variant}`, createPathLogoSprite(variant), { pixelRatio: 2 });
+        }
+      }
+      for (const kind of ['entry', 'elevator', 'exit'] as const) {
+        const key = `entrance-${kind}`;
         if (!map.hasImage(key)) {
-          map.addImage(key, createPathStopTriangleSprite(variant), { pixelRatio: 2 });
+          map.addImage(key, createSubwayEntranceSprite(kind), { pixelRatio: 2 });
         }
       }
 
+      map.addSource('station-areas', {
+        type: 'geojson',
+        data: { type: 'FeatureCollection', features: [] },
+      });
       map.addSource('subway-lines', {
         type: 'geojson',
         data: { type: 'FeatureCollection', features: [] },
       });
-      map.addSource('transfer-connectors', {
-        type: 'geojson',
-        data: { type: 'FeatureCollection', features: [] },
-      });
-      map.addSource('subway-stations', {
-        type: 'geojson',
-        data: { type: 'FeatureCollection', features: [] },
-      });
-      map.addSource('subway-station-labels', {
+      map.addSource('subway-entrances', {
         type: 'geojson',
         data: { type: 'FeatureCollection', features: [] },
       });
@@ -655,9 +272,55 @@ export function SubwayMap({
         type: 'geojson',
         data: { type: 'FeatureCollection', features: [] },
       });
-      map.addSource('overlap-bubbles', {
+      map.addSource('subway-stations', {
         type: 'geojson',
         data: { type: 'FeatureCollection', features: [] },
+      });
+
+      // 1. Grey station-area footprints (replaces internal transfer lines, Google-Maps style in grey)
+      map.addLayer({
+        id: 'station-areas-fill',
+        type: 'fill',
+        source: 'station-areas',
+        paint: {
+          'fill-color': ['case', ['==', ['get', 'isSelected'], 1], '#0062CF', '#6B7280'],
+          'fill-opacity': [
+            'interpolate',
+            ['linear'],
+            ['zoom'],
+            10.5,
+            ['case', ['==', ['get', 'matchesFilter'], 0], 0.03, ['==', ['get', 'isComplex'], 1], 0.16, 0],
+            12.8,
+            ['case', ['==', ['get', 'matchesFilter'], 0], 0.04, ['==', ['get', 'isComplex'], 1], 0.22, 0.06],
+            14.2,
+            ['case', ['==', ['get', 'matchesFilter'], 0], 0.05, ['==', ['get', 'isComplex'], 1], 0.24, 0.17],
+            16,
+            ['case', ['==', ['get', 'matchesFilter'], 0], 0.06, ['==', ['get', 'isSelected'], 1], 0.26, 0.22],
+          ],
+        },
+      });
+
+      map.addLayer({
+        id: 'station-areas-outline',
+        type: 'line',
+        source: 'station-areas',
+        paint: {
+          'line-color': ['case', ['==', ['get', 'isSelected'], 1], '#0062CF', '#525A66'],
+          'line-width': ['case', ['==', ['get', 'isSelected'], 1], 1.8, 1.1],
+          'line-opacity': [
+            'interpolate',
+            ['linear'],
+            ['zoom'],
+            10.5,
+            ['case', ['==', ['get', 'matchesFilter'], 0], 0.05, ['==', ['get', 'isComplex'], 1], 0.36, 0],
+            12.8,
+            ['case', ['==', ['get', 'matchesFilter'], 0], 0.08, ['==', ['get', 'isComplex'], 1], 0.48, 0.14],
+            14.2,
+            ['case', ['==', ['get', 'matchesFilter'], 0], 0.1, 0.48],
+            16,
+            ['case', ['==', ['get', 'matchesFilter'], 0], 0.12, ['==', ['get', 'isSelected'], 1], 0.85, 0.56],
+          ],
+        },
       });
 
       // Parallel side-by-side track spacing (top-level zoom interpolate required by MapLibre GL spec)
@@ -673,7 +336,7 @@ export function SubwayMap({
         ['*', ['get', 'offsetSlot'], 5.8],
       ];
 
-      // 1. MTA solid track line white casing
+      // 2. MTA solid track lines
       map.addLayer({
         id: 'subway-lines-casing',
         type: 'line',
@@ -688,7 +351,6 @@ export function SubwayMap({
         },
       });
 
-      // 2. MTA solid colored trunk lines
       map.addLayer({
         id: 'subway-lines-stroke',
         type: 'line',
@@ -707,7 +369,7 @@ export function SubwayMap({
         },
       });
 
-      // 2b. PATH dotted track white halo
+      // 3. PATH 4-color dotted track lines
       map.addLayer({
         id: 'path-lines-casing',
         type: 'line',
@@ -722,7 +384,6 @@ export function SubwayMap({
         },
       });
 
-      // 2c. PATH official 4-color dotted tracks
       map.addLayer({
         id: 'path-lines-stroke',
         type: 'line',
@@ -742,141 +403,150 @@ export function SubwayMap({
         },
       });
 
-      // 3. Google-Maps-style white transfer connector bars linking combined multi-platform complexes
+      // 4. Official street-level subway entrance markers (fade in cleanly at street zoom >= 13.8)
       map.addLayer({
-        id: 'transfer-connectors-casing',
-        type: 'line',
-        source: 'transfer-connectors',
-        layout: { 'line-join': 'round', 'line-cap': 'round' },
-        paint: {
-          'line-color': '#111318',
-          'line-width': ['interpolate', ['linear'], ['zoom'], 10, 5.5, 13, 8.5, 16, 12],
-          'line-opacity': 0.9,
-        },
-      });
-
-      map.addLayer({
-        id: 'transfer-connectors-core',
-        type: 'line',
-        source: 'transfer-connectors',
-        layout: { 'line-join': 'round', 'line-cap': 'round' },
-        paint: {
-          'line-color': '#ffffff',
-          'line-width': ['interpolate', ['linear'], ['zoom'], 10, 3.2, 13, 5.2, 16, 8.0],
-        },
-      });
-
-      // 4. Favorite station gold highlight halo (standalone non-bubbled stations)
-      map.addLayer({
-        id: 'stations-fav-halo',
-        type: 'circle',
-        source: 'subway-stations',
-        filter: ['all', ['==', ['get', 'isFav'], 1], ['!=', ['get', 'inBubble'], 1]],
-        paint: {
-          'circle-radius': ['interpolate', ['linear'], ['zoom'], 10, 6.5, 13, 9.5, 16, 13],
-          'circle-color': 'rgba(245, 166, 35, 0.28)',
-          'circle-stroke-color': '#D98200',
-          'circle-stroke-width': 2,
-        },
-      });
-
-      // 5. Selected station vibrant blue ring (standalone non-bubbled stations)
-      map.addLayer({
-        id: 'stations-selected-ring',
-        type: 'circle',
-        source: 'subway-stations',
-        filter: ['all', ['==', ['get', 'isSelected'], 1], ['!=', ['get', 'inBubble'], 1]],
-        paint: {
-          'circle-radius': ['interpolate', ['linear'], ['zoom'], 10, 9, 13, 13, 16, 17],
-          'circle-color': 'rgba(0, 98, 207, 0.18)',
-          'circle-stroke-color': '#0062CF',
-          'circle-stroke-width': 2.5,
-        },
-      });
-
-      // 6. MTA station platform dots (white circle with charcoal outline)
-      map.addLayer({
-        id: 'stations-dots',
-        type: 'circle',
-        source: 'subway-stations',
-        filter: ['all', ['!=', ['get', 'isPath'], 1], ['!=', ['get', 'inBubble'], 1]],
-        paint: {
-          'circle-radius': [
-            'interpolate',
-            ['linear'],
-            ['zoom'],
-            10,
-            ['case', ['==', ['get', 'isHub'], 1], 3.3, 2.2],
-            13,
-            ['case', ['==', ['get', 'isHub'], 1], 5.4, 4.0],
-            16,
-            ['case', ['==', ['get', 'isHub'], 1], 7.8, 6.0],
-          ],
-          'circle-color': [
-            'case',
-            ['==', ['get', 'isSelected'], 1],
-            '#0062CF',
-            ['==', ['get', 'isFav'], 1],
-            '#FFF5E0',
-            '#FFFFFF',
-          ],
-          'circle-stroke-color': [
-            'case',
-            ['==', ['get', 'isSelected'], 1],
-            '#FFFFFF',
-            ['==', ['get', 'isFav'], 1],
-            '#D98200',
-            '#111318',
-          ],
-          'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 10, 1.2, 13, 1.9, 16, 2.3],
-          'circle-opacity': ['case', ['==', ['get', 'matchesFilter'], 1], 1, 0.24],
-          'circle-stroke-opacity': ['case', ['==', ['get', 'matchesFilter'], 1], 1, 0.24],
-        },
-      });
-
-      // 6b. PATH station markers (white triangle with charcoal outline)
-      map.addLayer({
-        id: 'path-station-triangles',
+        id: 'subway-entrances',
         type: 'symbol',
-        source: 'subway-stations',
-        filter: ['all', ['==', ['get', 'isPath'], 1], ['!=', ['get', 'inBubble'], 1]],
+        source: 'subway-entrances',
+        minzoom: 13.8,
         layout: {
-          'icon-image': [
-            'case',
-            ['==', ['get', 'isSelected'], 1],
-            'path-stop-selected',
-            ['==', ['get', 'isFav'], 1],
-            'path-stop-fav',
-            'path-stop-default',
-          ],
-          'icon-size': ['interpolate', ['linear'], ['zoom'], 10, 0.45, 13, 0.68, 16, 0.94],
+          'icon-image': ['get', 'sprite'],
+          'icon-size': ['interpolate', ['linear'], ['zoom'], 14, 0.62, 15.5, 0.84, 17, 1.0],
           'icon-allow-overlap': true,
           'icon-ignore-placement': true,
         },
         paint: {
-          'icon-opacity': ['case', ['==', ['get', 'matchesFilter'], 1], 1, 0.28],
+          'icon-opacity': [
+            'interpolate',
+            ['linear'],
+            ['zoom'],
+            13.8,
+            0,
+            14.4,
+            ['case', ['==', ['get', 'matchesFilter'], 1], 0.95, 0.2],
+          ],
         },
       });
 
-      // 7. Station labels (one clean label per unified complex)
+      // 5. Live trains (rendered UNDER semi-transparent station logos so stations remain clickable on top)
+      map.addLayer({
+        id: 'live-trains-arrows',
+        type: 'symbol',
+        source: 'live-trains',
+        layout: {
+          'icon-image': 'train-arrow',
+          'icon-size': ['interpolate', ['linear'], ['zoom'], 10, 0.65, 13, 0.9, 16, 1.12],
+          'icon-rotate': ['get', 'bearing'],
+          'icon-rotation-alignment': 'map',
+          'icon-allow-overlap': true,
+          'icon-ignore-placement': true,
+        },
+      });
+
+      map.addLayer({
+        id: 'live-trains-bullets',
+        type: 'symbol',
+        source: 'live-trains',
+        layout: {
+          'icon-image': ['get', 'sprite'],
+          'icon-size': ['interpolate', ['linear'], ['zoom'], 10, 0.46, 12.5, 0.66, 15, 0.84],
+          'icon-allow-overlap': true,
+          'icon-ignore-placement': true,
+        },
+      });
+
+      // 6. Semi-transparent MTA logo badges ON TOP OF trains
+      map.addLayer({
+        id: 'mta-station-logos',
+        type: 'symbol',
+        source: 'subway-stations',
+        filter: ['!=', ['get', 'isPath'], 1],
+        layout: {
+          'icon-image': [
+            'case',
+            ['==', ['get', 'isSelected'], 1],
+            'mta-logo-selected',
+            ['==', ['get', 'isFav'], 1],
+            'mta-logo-fav',
+            'mta-logo-default',
+          ],
+          'icon-size': [
+            'interpolate',
+            ['linear'],
+            ['zoom'],
+            10,
+            ['case', ['==', ['get', 'isHub'], 1], 0.36, 0.27],
+            13,
+            ['case', ['==', ['get', 'isHub'], 1], 0.58, 0.48],
+            16,
+            ['case', ['==', ['get', 'isHub'], 1], 0.80, 0.68],
+          ],
+          'icon-allow-overlap': true,
+          'icon-ignore-placement': true,
+        },
+        paint: {
+          'icon-opacity': [
+            'case',
+            ['==', ['get', 'matchesFilter'], 0],
+            0.2,
+            ['any', ['==', ['get', 'isSelected'], 1], ['==', ['get', 'isFav'], 1]],
+            0.94,
+            0.74,
+          ],
+        },
+      });
+
+      // 6b. Semi-transparent PATH logo badges ON TOP OF trains
+      map.addLayer({
+        id: 'path-station-logos',
+        type: 'symbol',
+        source: 'subway-stations',
+        filter: ['==', ['get', 'isPath'], 1],
+        layout: {
+          'icon-image': [
+            'case',
+            ['==', ['get', 'isSelected'], 1],
+            'path-logo-selected',
+            ['==', ['get', 'isFav'], 1],
+            'path-logo-fav',
+            'path-logo-default',
+          ],
+          'icon-size': ['interpolate', ['linear'], ['zoom'], 10, 0.38, 13, 0.58, 16, 0.80],
+          'icon-offset': ['get', 'iconOffset'],
+          'icon-allow-overlap': true,
+          'icon-ignore-placement': true,
+        },
+        paint: {
+          'icon-opacity': [
+            'case',
+            ['==', ['get', 'matchesFilter'], 0],
+            0.22,
+            ['any', ['==', ['get', 'isSelected'], 1], ['==', ['get', 'isFav'], 1]],
+            0.94,
+            0.78,
+          ],
+        },
+      });
+
+      // 7. Station name labels
       map.addLayer({
         id: 'stations-labels',
         type: 'symbol',
-        source: 'subway-station-labels',
+        source: 'subway-stations',
         minzoom: 11.4,
         layout: {
           'text-field': ['get', 'name'],
           'text-font': ['Noto Sans Regular'],
           'text-size': ['interpolate', ['linear'], ['zoom'], 11.5, 10.5, 14, 12.5],
-          'text-offset': [0, 1.2],
+          'text-offset': [0, 1.35],
           'text-anchor': 'top',
           'text-max-width': 12,
           'text-optional': true,
         },
         paint: {
           'text-color': '#111318',
-          'text-halo-color': 'rgba(255, 255, 255, 0.94)',
-          'text-halo-width': 1.6,
+          'text-halo-color': 'rgba(255, 255, 255, 0.95)',
+          'text-halo-width': 1.7,
           'text-opacity': [
             'case',
             ['any', ['==', ['get', 'isSelected'], 1], ['==', ['get', 'isFav'], 1]],
@@ -888,257 +558,136 @@ export function SubwayMap({
         },
       });
 
-      // 8. Standalone live train directional heading arrows
-      map.addLayer({
-        id: 'live-trains-arrows',
-        type: 'symbol',
-        source: 'live-trains',
-        filter: ['!=', ['get', 'inBubble'], 1],
-        layout: {
-          'icon-image': 'train-arrow',
-          'icon-size': ['interpolate', ['linear'], ['zoom'], 10, 0.65, 13, 0.9, 16, 1.12],
-          'icon-rotate': ['get', 'bearing'],
-          'icon-rotation-alignment': 'map',
-          'icon-allow-overlap': true,
-          'icon-ignore-placement': true,
-        },
-      });
-
-      // 9. Standalone live train circular route bullets
-      map.addLayer({
-        id: 'live-trains-bullets',
-        type: 'symbol',
-        source: 'live-trains',
-        filter: ['!=', ['get', 'inBubble'], 1],
-        layout: {
-          'icon-image': ['get', 'sprite'],
-          'icon-size': ['interpolate', ['linear'], ['zoom'], 10, 0.46, 12.5, 0.66, 15, 0.84],
-          'icon-allow-overlap': true,
-          'icon-ignore-placement': true,
-        },
-      });
-
-      // 10. Compact oval bubbles grouping physically co-located icons (PATH+MTA, train+station, train+train)
-      map.addLayer({
-        id: 'overlap-bubbles',
-        type: 'symbol',
-        source: 'overlap-bubbles',
-        layout: {
-          'icon-image': ['get', 'sprite'],
-          'icon-size': ['interpolate', ['linear'], ['zoom'], 10, 0.5, 13, 0.72, 16, 0.94],
-          'icon-allow-overlap': true,
-          'icon-ignore-placement': true,
-        },
-      });
-
       const hoverPopup = new maplibregl.Popup({
         closeButton: false,
         closeOnClick: false,
         offset: 14,
       });
-      hoverPopupRef.current = hoverPopup;
+      popupRef.current = hoverPopup;
 
-      const pickerPopup = new maplibregl.Popup({
-        closeButton: true,
-        closeOnClick: true,
-        offset: 16,
-        maxWidth: '250px',
-      });
-      pickerPopupRef.current = pickerPopup;
+      const STATION_LOGO_LAYERS = ['path-station-logos', 'mta-station-logos'];
 
-      const resolveBubbleSlot = (
-        bubble: BubbleMeta,
-        point: maplibregl.Point
-      ): BubbleSlotItem => {
-        const center = map.project(bubble.coords);
-        const iconSize = getBubbleIconSize(map.getZoom());
-        const slotPitchPx = ((BUBBLE_SLOT_CANVAS_PX + BUBBLE_GAP_CANVAS_PX) / 2) * iconSize;
-        const n = bubble.slots.length;
-        const rel = (point.x - center.x) / Math.max(slotPitchPx, 1) + (n - 1) / 2;
-        const idx = Math.max(0, Math.min(n - 1, Math.round(rel)));
-        return bubble.slots[idx];
-      };
-
-      const renderSlotTooltipHtml = (slot: BubbleSlotItem): string => {
-        if (slot.kind === 'station') {
-          return `<div style="font-family:'Plus Jakarta Sans',sans-serif;padding:2px 4px;">
-            <div style="font-weight:700;font-size:12.5px;color:#111318;">${escapeHtml(slot.station.name)}</div>
-            <div style="font-size:11px;color:#5a616e;margin-top:2px;">Lines: ${escapeHtml(
-              formatStationRoutesTooltip(slot.station.routes)
-            )}</div>
-          </div>`;
-        }
-        if (slot.kind === 'train') {
-          const label = ROUTE_COLORS[slot.train.routeId]?.label ?? slot.train.routeId;
-          return `<div style="font-family:'Plus Jakarta Sans',sans-serif;padding:2px 4px;">
-            <div style="font-weight:700;font-size:12.5px;color:#111318;">${escapeHtml(label)} &rarr; ${escapeHtml(slot.train.destination)}</div>
-            <div style="font-size:11px;color:#5a616e;margin-top:2px;">${formatTrainStatusTooltip(slot.train.status)}</div>
-          </div>`;
-        }
-        return `<div style="font-family:'Plus Jakarta Sans',sans-serif;padding:2px 4px;">
-          <div style="font-weight:700;font-size:12.5px;color:#111318;">+${slot.count} more ${slot.count === 1 ? 'train' : 'trains'}</div>
-          <div style="font-size:11px;color:#5a616e;margin-top:2px;">Click to pick</div>
-        </div>`;
-      };
-
-      const openBubblePicker = (bubble: BubbleMeta) => {
-        hoverPopup.remove();
-        const wrap = document.createElement('div');
-        wrap.style.fontFamily = "'Plus Jakarta Sans', sans-serif";
-        wrap.style.minWidth = '180px';
-        wrap.style.display = 'flex';
-        wrap.style.flexDirection = 'column';
-        wrap.style.gap = '4px';
-        wrap.style.padding = '2px 0';
-
-        for (const st of bubble.allStations) {
-          const btn = document.createElement('button');
-          btn.type = 'button';
-          btn.style.cssText =
-            'display:flex;align-items:center;gap:8px;width:100%;text-align:left;padding:5px 7px;border:none;border-radius:8px;background:#f5f7fa;cursor:pointer;font-family:inherit;';
-          const marker = st.id.startsWith('PATH_')
-            ? '<span style="font-size:13px;line-height:1;">&#9651;</span>'
-            : '<span style="display:inline-block;width:10px;height:10px;border-radius:999px;background:#fff;border:2px solid #111318;flex-shrink:0;"></span>';
-          btn.innerHTML = `${marker}<span style="font-size:12px;font-weight:700;color:#111318;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(st.name)}</span>`;
-          btn.onclick = () => {
-            pickerPopup.remove();
-            onSelectTrainRef.current(null);
-            onSelectStationRef.current(st.id);
-          };
-          wrap.appendChild(btn);
-        }
-
-        for (const tr of bubble.allTrains) {
-          const btn = document.createElement('button');
-          btn.type = 'button';
-          btn.style.cssText =
-            'display:flex;align-items:center;gap:8px;width:100%;text-align:left;padding:5px 7px;border:none;border-radius:8px;background:transparent;cursor:pointer;font-family:inherit;';
-          const style = ROUTE_COLORS[tr.routeId] ?? { bg: '#7C858C', fg: '#FFFFFF', label: tr.routeId };
-          btn.innerHTML = `<span style="display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:18px;padding:0 3px;border-radius:999px;background:${style.bg};color:${style.fg};font-size:${style.label.length > 2 ? 8 : 11}px;font-weight:800;flex-shrink:0;">${escapeHtml(style.label)}</span><span style="font-size:12px;font-weight:600;color:#111318;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(tr.destination)}</span>`;
-          btn.onclick = () => {
-            pickerPopup.remove();
-            onSelectTrainRef.current(tr);
-          };
-          wrap.appendChild(btn);
-        }
-
-        pickerPopup.setLngLat(bubble.coords).setDOMContent(wrap).addTo(map);
-      };
-
-      // Hover over oval bubbles: update tooltip smoothly as cursor moves across icons inside the pill
-      const handleBubbleHover = (e: maplibregl.MapLayerMouseEvent) => {
-        map.getCanvas().style.cursor = 'pointer';
-        const feat = e.features?.[0];
-        const bid = String(feat?.properties?.bubbleId || '');
-        const bubble = bubblesByIdRef.current.get(bid);
-        if (!bubble) return;
-        const slot = resolveBubbleSlot(bubble, e.point);
-        hoverPopup.setLngLat(bubble.coords).setHTML(renderSlotTooltipHtml(slot)).addTo(map);
-      };
-
-      map.on('mouseenter', 'overlap-bubbles', handleBubbleHover);
-      map.on('mousemove', 'overlap-bubbles', handleBubbleHover);
-      map.on('mouseleave', 'overlap-bubbles', () => {
-        map.getCanvas().style.cursor = '';
-        hoverPopup.remove();
-      });
-
-      map.on('mouseenter', 'live-trains-bullets', (e) => {
-        map.getCanvas().style.cursor = 'pointer';
-        const feat = e.features?.[0];
-        if (!feat || feat.geometry.type !== 'Point') return;
-        const coords = feat.geometry.coordinates as [number, number];
-        const routeId = String(feat.properties?.routeId || '');
-        const label = ROUTE_COLORS[routeId]?.label ?? routeId;
-        const dest = String(feat.properties?.destination || '');
-        const st = String(feat.properties?.status || '');
-        hoverPopup
-          .setLngLat(coords)
-          .setHTML(
-            `<div style="font-family:'Plus Jakarta Sans',sans-serif;padding:2px 4px;">
-              <div style="font-weight:700;font-size:12.5px;color:#111318;">${escapeHtml(label)} &rarr; ${escapeHtml(dest)}</div>
-              <div style="font-size:11px;color:#5a616e;margin-top:2px;">${formatTrainStatusTooltip(st)}</div>
-            </div>`
-          )
-          .addTo(map);
-      });
-      map.on('mouseleave', 'live-trains-bullets', () => {
-        map.getCanvas().style.cursor = '';
-        hoverPopup.remove();
-      });
-
-      const handleStationEnter = (e: maplibregl.MapLayerMouseEvent) => {
-        map.getCanvas().style.cursor = 'pointer';
-        const feat = e.features?.[0];
-        if (!feat || feat.geometry.type !== 'Point') return;
-        const coords = feat.geometry.coordinates as [number, number];
-        const name = String(feat.properties?.name || '');
-        const routesStr = String(feat.properties?.routesStr || '')
-          .replace(/PATH_[A-Z]+/g, 'PATH')
-          .split(' ')
-          .filter((v, i, arr) => arr.indexOf(v) === i)
-          .join(' ');
-        hoverPopup
-          .setLngLat(coords)
-          .setHTML(
-            `<div style="font-family:'Plus Jakarta Sans',sans-serif;padding:2px 4px;">
-              <div style="font-weight:700;font-size:12.5px;color:#111318;">${escapeHtml(name)}</div>
-              <div style="font-size:11px;color:#5a616e;margin-top:2px;">Lines: ${escapeHtml(routesStr)}</div>
-            </div>`
-          )
-          .addTo(map);
-      };
-
-      const handleStationLeave = () => {
-        map.getCanvas().style.cursor = '';
-        hoverPopup.remove();
-      };
-
-      map.on('mouseenter', 'stations-dots', handleStationEnter);
-      map.on('mouseleave', 'stations-dots', handleStationLeave);
-      map.on('mouseenter', 'path-station-triangles', handleStationEnter);
-      map.on('mouseleave', 'path-station-triangles', handleStationLeave);
-
-      map.on('mouseenter', 'transfer-connectors-casing', () => {
-        map.getCanvas().style.cursor = 'pointer';
-      });
-      map.on('mouseleave', 'transfer-connectors-casing', () => {
-        map.getCanvas().style.cursor = '';
-      });
-
-      // Click handler: oval bubbles (per-slot!), then standalone trains, then standalone stations
-      map.on('click', (e) => {
-        const bubbleHits = map.queryRenderedFeatures(e.point, {
-          layers: ['overlap-bubbles'],
+      // Unified hover handler with same priority as click: station logos > entrances > live trains
+      map.on('mousemove', (e) => {
+        const stationHits = map.queryRenderedFeatures(e.point, {
+          layers: STATION_LOGO_LAYERS,
         });
-        if (bubbleHits.length > 0) {
-          const bid = String(bubbleHits[0].properties?.bubbleId || '');
-          const bubble = bubblesByIdRef.current.get(bid);
-          if (bubble) {
-            const slot = resolveBubbleSlot(bubble, e.point);
-            if (slot.kind === 'station') {
-              pickerPopup.remove();
-              onSelectTrainRef.current(null);
-              onSelectStationRef.current(slot.station.id);
-              return;
-            }
-            if (slot.kind === 'train') {
-              pickerPopup.remove();
-              onSelectTrainRef.current(slot.train);
-              return;
-            }
-            openBubblePicker(bubble);
+        if (stationHits.length > 0) {
+          map.getCanvas().style.cursor = 'pointer';
+          const feat = stationHits[0];
+          if (feat.geometry.type === 'Point') {
+            const coords = feat.geometry.coordinates as [number, number];
+            const name = String(feat.properties?.name || '');
+            const routesStr = String(feat.properties?.routesStr || '')
+              .replace(/PATH_[A-Z_]+/g, 'PATH')
+              .split(' ')
+              .filter((v, i, arr) => arr.indexOf(v) === i)
+              .join(' ');
+            hoverPopup
+              .setLngLat(coords)
+              .setHTML(
+                `<div style="font-family:'Plus Jakarta Sans',sans-serif;padding:2px 4px;">
+                  <div style="font-weight:700;font-size:12.5px;color:#111318;">${escapeHtml(name)}</div>
+                  <div style="font-size:11px;color:#5a616e;margin-top:2px;">Lines: ${escapeHtml(routesStr)}</div>
+                </div>`
+              )
+              .addTo(map);
+          }
+          return;
+        }
+
+        const entranceHits = map.queryRenderedFeatures(e.point, {
+          layers: ['subway-entrances'],
+        });
+        if (entranceHits.length > 0) {
+          map.getCanvas().style.cursor = 'pointer';
+          const feat = entranceHits[0];
+          if (feat.geometry.type === 'Point') {
+            const coords = feat.geometry.coordinates as [number, number];
+            const label = String(feat.properties?.label || 'Subway Entrance');
+            const stName = String(feat.properties?.stationName || '');
+            hoverPopup
+              .setLngLat(coords)
+              .setHTML(
+                `<div style="font-family:'Plus Jakarta Sans',sans-serif;padding:2px 4px;">
+                  <div style="font-weight:700;font-size:12px;color:#111318;">${escapeHtml(label)}</div>
+                  ${stName ? `<div style="font-size:11px;color:#5a616e;margin-top:2px;">${escapeHtml(stName)}</div>` : ''}
+                </div>`
+              )
+              .addTo(map);
+          }
+          return;
+        }
+
+        const trainHits = map.queryRenderedFeatures(e.point, {
+          layers: ['live-trains-bullets'],
+        });
+        if (trainHits.length > 0) {
+          map.getCanvas().style.cursor = 'pointer';
+          const feat = trainHits[0];
+          if (feat.geometry.type === 'Point') {
+            const coords = feat.geometry.coordinates as [number, number];
+            const routeId = String(feat.properties?.routeId || '');
+            const label = ROUTE_COLORS[routeId]?.label ?? routeId;
+            const dest = String(feat.properties?.destination || '');
+            const st = String(feat.properties?.status || '');
+            const statusText =
+              st === 'STOPPED_AT' ? 'At station' : st === 'INCOMING_AT' ? 'Approaching' : 'In transit';
+            hoverPopup
+              .setLngLat(coords)
+              .setHTML(
+                `<div style="font-family:'Plus Jakarta Sans',sans-serif;padding:2px 4px;">
+                  <div style="font-weight:700;font-size:12.5px;color:#111318;">${escapeHtml(label)} &rarr; ${escapeHtml(dest)}</div>
+                  <div style="font-size:11px;color:#5a616e;margin-top:2px;">${statusText}</div>
+                </div>`
+              )
+              .addTo(map);
+          }
+          return;
+        }
+
+        const areaHits = map.queryRenderedFeatures(e.point, {
+          layers: ['station-areas-fill'],
+        });
+        if (areaHits.length > 0) {
+          map.getCanvas().style.cursor = 'pointer';
+          hoverPopup.remove();
+          return;
+        }
+
+        map.getCanvas().style.cursor = '';
+        hoverPopup.remove();
+      });
+
+      map.getCanvas().addEventListener('mouseleave', () => {
+        map.getCanvas().style.cursor = '';
+        hoverPopup.remove();
+      });
+
+      // Click handler: Station logos FIRST (takes priority over trains underneath!),
+      // then subway entrances, then live trains, then grey station area footprints.
+      map.on('click', (e) => {
+        const stationHits = map.queryRenderedFeatures(e.point, {
+          layers: STATION_LOGO_LAYERS,
+        });
+        if (stationHits.length > 0) {
+          const stationId = String(stationHits[0].properties?.id || '');
+          if (stationId) {
+            onSelectTrainRef.current(null);
+            onSelectStationRef.current(stationId);
             return;
           }
-          // If the bubble dissolved in the exact millisecond before click, still open its station
-          if (bid.startsWith('st:')) {
-            const firstStationId = bid.slice(3).split('@')[0].split('+')[0];
-            if (firstStationId) {
-              pickerPopup.remove();
-              onSelectTrainRef.current(null);
-              onSelectStationRef.current(firstStationId);
-              return;
-            }
+        }
+
+        const entranceHits = map.queryRenderedFeatures(e.point, {
+          layers: ['subway-entrances'],
+        });
+        if (entranceHits.length > 0) {
+          const stationId = String(entranceHits[0].properties?.stationId || '');
+          if (stationId) {
+            onSelectTrainRef.current(null);
+            onSelectStationRef.current(stationId);
+            return;
           }
         }
 
@@ -1149,32 +698,23 @@ export function SubwayMap({
           const tripId = String(trainHits[0].properties?.tripId || '');
           const matched = trainsRef.current.find((t) => t.tripId === tripId);
           if (matched) {
-            pickerPopup.remove();
             onSelectTrainRef.current(matched);
             return;
           }
         }
 
-        const stationHits = map.queryRenderedFeatures(e.point, {
-          layers: [
-            'path-station-triangles',
-            'stations-dots',
-            'stations-fav-halo',
-            'transfer-connectors-casing',
-          ],
+        const areaHits = map.queryRenderedFeatures(e.point, {
+          layers: ['station-areas-fill'],
         });
-        if (stationHits.length > 0) {
-          const props = stationHits[0].properties;
-          const stationId = String(props?.id || props?.stationId || '');
+        if (areaHits.length > 0) {
+          const stationId = String(areaHits[0].properties?.stationId || '');
           if (stationId) {
-            pickerPopup.remove();
             onSelectTrainRef.current(null);
             onSelectStationRef.current(stationId);
             return;
           }
         }
 
-        pickerPopup.remove();
         onSelectTrainRef.current(null);
       });
 
@@ -1185,15 +725,13 @@ export function SubwayMap({
 
     return () => {
       userMarkerRef.current?.remove();
-      hoverPopupRef.current?.remove();
-      pickerPopupRef.current?.remove();
-      registeredBubbleSpritesRef.current.clear();
+      popupRef.current?.remove();
       map.remove();
       mapRef.current = null;
     };
   }, []);
 
-  // Update static subway track lines & transfer connector bars
+  // Update subway track lines and street-level subway entrances
   useEffect(() => {
     if (!mapReady || !mapRef.current || !staticData) return;
     const src = mapRef.current.getSource('subway-lines') as maplibregl.GeoJSONSource | undefined;
@@ -1214,23 +752,23 @@ export function SubwayMap({
       });
     }
 
-    const connSrc = mapRef.current.getSource('transfer-connectors') as
+    const entSrc = mapRef.current.getSource('subway-entrances') as
       | maplibregl.GeoJSONSource
       | undefined;
-    if (connSrc && staticData.connectors) {
-      connSrc.setData(staticData.connectors);
+    if (entSrc) {
+      entSrc.setData(buildEntrancesGeoJson(staticData, activeLineFilter));
     }
   }, [mapReady, staticData, activeLineFilter]);
 
-  // Update station labels
+  // Update station logos and grey station area footprints
   useEffect(() => {
     if (!mapReady || !mapRef.current || !staticData) return;
-    const labelSrc = mapRef.current.getSource('subway-station-labels') as
+    const stationSrc = mapRef.current.getSource('subway-stations') as
       | maplibregl.GeoJSONSource
       | undefined;
-    if (labelSrc) {
-      labelSrc.setData(
-        buildStationLabelsGeoJson(
+    if (stationSrc) {
+      stationSrc.setData(
+        buildStationsGeoJson(
           staticData.stations,
           favoriteIds,
           selectedStationId,
@@ -1238,62 +776,36 @@ export function SubwayMap({
         )
       );
     }
+
+    const areaSrc = mapRef.current.getSource('station-areas') as
+      | maplibregl.GeoJSONSource
+      | undefined;
+    if (areaSrc) {
+      areaSrc.setData(buildStationAreasGeoJson(staticData, selectedStationId, activeLineFilter));
+    }
   }, [mapReady, staticData, favoriteIds, selectedStationId, activeLineFilter]);
 
-  // Update stations, live trains, and geographic oval bubbles immediately & smoothly every 1s
+  // Update live trains immediately on data change AND interpolate smoothly every 1s
   useEffect(() => {
-    if (!mapReady || !mapRef.current || !staticData) return;
-    const map = mapRef.current;
-
-    const syncScene = () => {
-      const sd = staticDataRef.current;
-      if (!sd) return;
-      const scene = buildMapEntitiesScene(
-        sd,
-        trainsRef.current,
-        favoriteIdsRef.current,
-        selectedStationIdRef.current,
-        selectedTrainIdRef.current,
-        activeFilterRef.current,
-        Date.now() / 1000
+    if (!mapReady || !mapRef.current) return;
+    const updateTrainsLayer = () => {
+      const src = mapRef.current?.getSource('live-trains') as maplibregl.GeoJSONSource | undefined;
+      if (!src) return;
+      src.setData(
+        buildTrainsGeoJson(
+          trainsRef.current,
+          activeFilterRef.current,
+          selectedTrainIdRef.current,
+          Date.now() / 1000,
+          staticDataRef.current
+        )
       );
-
-      // Register any newly needed oval bubble sprites before updating GeoJSON
-      const reg = registeredBubbleSpritesRef.current;
-      for (const [key, spec] of scene.spriteSpecs.entries()) {
-        if (!map.hasImage(key)) {
-          map.addImage(key, createOverlapBubbleSprite(spec.items, spec.highlight), {
-            pixelRatio: 2,
-          });
-          reg.add(key);
-        }
-      }
-      // Periodically prune stale bubble sprites if cache grows large
-      if (reg.size > 320) {
-        for (const key of Array.from(reg)) {
-          if (!scene.spriteSpecs.has(key)) {
-            if (map.hasImage(key)) map.removeImage(key);
-            reg.delete(key);
-          }
-        }
-      }
-
-      bubblesByIdRef.current = scene.bubblesById;
-
-      const stationSrc = map.getSource('subway-stations') as maplibregl.GeoJSONSource | undefined;
-      if (stationSrc) stationSrc.setData(scene.stationsGeoJson);
-
-      const trainSrc = map.getSource('live-trains') as maplibregl.GeoJSONSource | undefined;
-      if (trainSrc) trainSrc.setData(scene.trainsGeoJson);
-
-      const bubbleSrc = map.getSource('overlap-bubbles') as maplibregl.GeoJSONSource | undefined;
-      if (bubbleSrc) bubbleSrc.setData(scene.bubblesGeoJson);
     };
 
-    syncScene();
-    const timer = window.setInterval(syncScene, 1000);
+    updateTrainsLayer();
+    const timer = window.setInterval(updateTrainsLayer, 1000);
     return () => window.clearInterval(timer);
-  }, [mapReady, staticData, trains, favoriteIds, selectedStationId, selectedTrainId, activeLineFilter]);
+  }, [mapReady, trains, activeLineFilter, selectedTrainId, staticData]);
 
   // Render pulsing blue User Current Location marker
   useEffect(() => {

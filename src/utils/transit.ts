@@ -785,42 +785,75 @@ export function createHeadingArrowSprite(): {
 }
 
 /**
- * Generates a crisp high-DPI triangle sprite for PATH stations
- * (white fill + charcoal border matching MTA circles, plus gold/blue states).
+ * Generates a crisp high-DPI MTA logo badge (classic MTA blue circular emblem with
+ * bold white MTA letters) designed to sit semi-transparently over tracks and trains.
  */
-export function createPathStopTriangleSprite(variant: 'default' | 'fav' | 'selected'): {
+export function createMtaLogoSprite(variant: 'default' | 'fav' | 'selected'): {
   width: number;
   height: number;
   data: Uint8Array;
 } {
-  const size = 48;
+  const size = 64;
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
   const ctx = canvas.getContext('2d')!;
 
   const cx = size / 2;
-  const topY = 7;
-  const bottomY = 39;
-  const halfBase = 18.5;
+  const cy = size / 2;
+  const r = 21;
 
-  const fill =
-    variant === 'selected' ? '#0062CF' : variant === 'fav' ? '#FFF5E0' : '#FFFFFF';
-  const stroke =
-    variant === 'selected' ? '#FFFFFF' : variant === 'fav' ? '#D98200' : '#111318';
+  // Outer highlight ring for selected or favorited stations
+  if (variant === 'selected') {
+    ctx.beginPath();
+    ctx.arc(cx, cy, r + 8, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(0, 98, 207, 0.24)';
+    ctx.fill();
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = '#0062CF';
+    ctx.stroke();
+  } else if (variant === 'fav') {
+    ctx.beginPath();
+    ctx.arc(cx, cy, r + 6.5, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(245, 166, 35, 0.30)';
+    ctx.fill();
+    ctx.lineWidth = 2.8;
+    ctx.strokeStyle = '#D98200';
+    ctx.stroke();
+  }
 
+  // Soft drop shadow + crisp white border halo
+  ctx.save();
+  ctx.shadowColor = 'rgba(17, 19, 24, 0.28)';
+  ctx.shadowBlur = 5;
+  ctx.shadowOffsetY = 1.5;
   ctx.beginPath();
-  ctx.moveTo(cx, topY);
-  ctx.lineTo(cx + halfBase, bottomY);
-  ctx.lineTo(cx - halfBase, bottomY);
-  ctx.closePath();
-
-  ctx.lineJoin = 'round';
-  ctx.fillStyle = fill;
+  ctx.arc(cx, cy, r + 2.5, 0, Math.PI * 2);
+  ctx.fillStyle = variant === 'fav' ? '#FFE2A8' : '#FFFFFF';
   ctx.fill();
-  ctx.lineWidth = 4.6;
-  ctx.strokeStyle = stroke;
+  ctx.restore();
+
+  // Official MTA Blue emblem fill
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, 0, Math.PI * 2);
+  ctx.fillStyle = variant === 'selected' ? '#0062CF' : '#0039A6';
+  ctx.fill();
+
+  // Subtle curved white arc at right edge (nod to the iconic MTA emblem)
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(cx, cy, r - 2.2, -Math.PI * 0.42, Math.PI * 0.42);
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.26)';
+  ctx.lineWidth = 2.2;
   ctx.stroke();
+  ctx.restore();
+
+  // Crisp bold MTA lettering
+  ctx.fillStyle = '#FFFFFF';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = '900 15.5px "Helvetica Neue", "Plus Jakarta Sans", Arial, sans-serif';
+  ctx.fillText('MTA', cx, cy + 0.8);
 
   const imgData = ctx.getImageData(0, 0, size, size);
   return {
@@ -830,172 +863,193 @@ export function createPathStopTriangleSprite(variant: 'default' | 'fav' | 'selec
   };
 }
 
-export type OverlapBubbleVisualItem =
-  | { kind: 'mta'; state: 'default' | 'fav' | 'selected' }
-  | { kind: 'path'; state: 'default' | 'fav' | 'selected' }
-  | { kind: 'train'; routeId: string; selected?: boolean }
-  | { kind: 'more'; count: number };
-
-export const BUBBLE_SLOT_CANVAS_PX = 34; // 17 logical CSS px at icon-size 1.0
-export const BUBBLE_GAP_CANVAS_PX = 4; // 2 logical CSS px at icon-size 1.0
-export const BUBBLE_PAD_X_CANVAS_PX = 10; // 5 logical CSS px at icon-size 1.0
-export const BUBBLE_MARGIN_CANVAS_PX = 8; // shadow margin around pill
-
 /**
- * Generates a sleek retina white oval/pill sprite containing 2+ icons side-by-side
- * (e.g., MTA circle + PATH triangle, station + live train bullet, or multiple trains).
+ * Generates a crisp high-DPI PATH logo badge (horizontal rounded pill in deep navy
+ * with signature PATH cyan accent bar and bold white PATH letters) clearly distinct from MTA.
  */
-export function createOverlapBubbleSprite(
-  items: OverlapBubbleVisualItem[],
-  highlight: 'default' | 'fav' | 'selected' = 'default'
-): {
+export function createPathLogoSprite(variant: 'default' | 'fav' | 'selected'): {
   width: number;
   height: number;
   data: Uint8Array;
 } {
-  const n = Math.max(1, items.length);
-  const contentW = n * BUBBLE_SLOT_CANVAS_PX + (n - 1) * BUBBLE_GAP_CANVAS_PX;
-  const pillW = contentW + BUBBLE_PAD_X_CANVAS_PX * 2;
-  const pillH = 44;
-  const margin = BUBBLE_MARGIN_CANVAS_PX;
-  const width = Math.ceil(pillW + margin * 2);
-  const height = Math.ceil(pillH + margin * 2);
-
+  const width = 80;
+  const height = 56;
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
   const ctx = canvas.getContext('2d')!;
 
-  const rx = margin;
-  const ry = margin;
-  const radius = pillH / 2;
+  const pillW = 60;
+  const pillH = 34;
+  const rx = (width - pillW) / 2;
+  const ry = (height - pillH) / 2;
+  const rad = 11;
 
-  const drawPillPath = () => {
+  const drawRoundedRect = (x: number, y: number, w: number, h: number, r: number) => {
     ctx.beginPath();
-    ctx.moveTo(rx + radius, ry);
-    ctx.lineTo(rx + pillW - radius, ry);
-    ctx.arc(rx + pillW - radius, ry + radius, radius, -Math.PI / 2, Math.PI / 2);
-    ctx.lineTo(rx + radius, ry + pillH);
-    ctx.arc(rx + radius, ry + radius, radius, Math.PI / 2, (3 * Math.PI) / 2);
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + w - r, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+    ctx.lineTo(x + w, y + h - r);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    ctx.lineTo(x + r, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+    ctx.lineTo(x, y + r);
+    ctx.quadraticCurveTo(x, y, x + r, y);
     ctx.closePath();
   };
 
-  // Soft elevation shadow + white capsule fill
+  if (variant === 'selected') {
+    drawRoundedRect(rx - 6, ry - 6, pillW + 12, pillH + 12, rad + 5);
+    ctx.fillStyle = 'rgba(0, 119, 200, 0.24)';
+    ctx.fill();
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = '#0077C8';
+    ctx.stroke();
+  } else if (variant === 'fav') {
+    drawRoundedRect(rx - 5, ry - 5, pillW + 10, pillH + 10, rad + 4);
+    ctx.fillStyle = 'rgba(245, 166, 35, 0.30)';
+    ctx.fill();
+    ctx.lineWidth = 2.8;
+    ctx.strokeStyle = '#D98200';
+    ctx.stroke();
+  }
+
+  // Crisp white halo + shadow
   ctx.save();
-  ctx.shadowColor = 'rgba(17, 19, 24, 0.26)';
-  ctx.shadowBlur = 7;
-  ctx.shadowOffsetY = 2;
-  drawPillPath();
-  ctx.fillStyle = '#FFFFFF';
+  ctx.shadowColor = 'rgba(17, 19, 24, 0.28)';
+  ctx.shadowBlur = 5;
+  ctx.shadowOffsetY = 1.5;
+  drawRoundedRect(rx - 2.2, ry - 2.2, pillW + 4.4, pillH + 4.4, rad + 2);
+  ctx.fillStyle = variant === 'fav' ? '#FFE2A8' : '#FFFFFF';
   ctx.fill();
   ctx.restore();
 
-  // Crisp oval border
-  drawPillPath();
-  ctx.lineWidth = highlight === 'selected' ? 3.2 : 2.4;
-  ctx.strokeStyle =
-    highlight === 'selected' ? '#0062CF' : highlight === 'fav' ? '#D98200' : '#111318';
-  ctx.stroke();
+  // Deep Port Authority / PATH navy pill fill
+  drawRoundedRect(rx, ry, pillW, pillH, rad);
+  ctx.fillStyle = variant === 'selected' ? '#0077C8' : '#0E2A47';
+  ctx.fill();
 
-  const cy = height / 2;
-  const startX = margin + BUBBLE_PAD_X_CANVAS_PX + BUBBLE_SLOT_CANVAS_PX / 2;
+  // Signature PATH cyan stripe along bottom edge
+  ctx.save();
+  drawRoundedRect(rx, ry, pillW, pillH, rad);
+  ctx.clip();
+  ctx.fillStyle = '#38BDF8';
+  ctx.fillRect(rx, ry + pillH - 5, pillW, 5);
+  ctx.restore();
 
-  items.forEach((item, idx) => {
-    const cx = startX + idx * (BUBBLE_SLOT_CANVAS_PX + BUBBLE_GAP_CANVAS_PX);
-
-    if (item.kind === 'mta') {
-      const r = 11.5;
-      ctx.beginPath();
-      ctx.arc(cx, cy, r, 0, Math.PI * 2);
-      ctx.fillStyle =
-        item.state === 'selected' ? '#0062CF' : item.state === 'fav' ? '#FFF5E0' : '#FFFFFF';
-      ctx.fill();
-      ctx.lineWidth = 3.8;
-      ctx.strokeStyle =
-        item.state === 'selected' ? '#FFFFFF' : item.state === 'fav' ? '#D98200' : '#111318';
-      ctx.stroke();
-      if (item.state === 'selected') {
-        ctx.beginPath();
-        ctx.arc(cx, cy, r + 2, 0, Math.PI * 2);
-        ctx.lineWidth = 2.2;
-        ctx.strokeStyle = '#0062CF';
-        ctx.stroke();
-      }
-    } else if (item.kind === 'path') {
-      const topY = cy - 11.5;
-      const bottomY = cy + 10.5;
-      const halfBase = 12.5;
-      ctx.beginPath();
-      ctx.moveTo(cx, topY);
-      ctx.lineTo(cx + halfBase, bottomY);
-      ctx.lineTo(cx - halfBase, bottomY);
-      ctx.closePath();
-      ctx.lineJoin = 'round';
-      ctx.fillStyle =
-        item.state === 'selected' ? '#0062CF' : item.state === 'fav' ? '#FFF5E0' : '#FFFFFF';
-      ctx.fill();
-      ctx.lineWidth = 3.6;
-      ctx.strokeStyle =
-        item.state === 'selected' ? '#0062CF' : item.state === 'fav' ? '#D98200' : '#111318';
-      ctx.stroke();
-    } else if (item.kind === 'train') {
-      const style = getRouteStyle(item.routeId);
-      const r = 14.5;
-      if (item.routeId === 'PATH_BLU_YEL') {
-        ctx.save();
-        ctx.beginPath();
-        ctx.arc(cx, cy, r, 0, Math.PI * 2);
-        ctx.clip();
-        ctx.fillStyle = '#4D92FB';
-        ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
-        ctx.beginPath();
-        ctx.moveTo(cx + r, cy - r);
-        ctx.lineTo(cx + r, cy + r);
-        ctx.lineTo(cx - r, cy + r);
-        ctx.closePath();
-        ctx.fillStyle = '#FF9900';
-        ctx.fill();
-        ctx.restore();
-      } else {
-        ctx.beginPath();
-        ctx.arc(cx, cy, r, 0, Math.PI * 2);
-        ctx.fillStyle = style.bg;
-        ctx.fill();
-      }
-      if (item.selected) {
-        ctx.beginPath();
-        ctx.arc(cx, cy, r + 1.5, 0, Math.PI * 2);
-        ctx.lineWidth = 2.4;
-        ctx.strokeStyle = '#111318';
-        ctx.stroke();
-      }
-      ctx.fillStyle = item.routeId === 'PATH_BLU_YEL' ? '#FFFFFF' : style.fg;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      const fontSize = style.label.length >= 4 ? 8.5 : style.label.length > 2 ? 11 : 17.5;
-      ctx.font = `800 ${fontSize}px "Helvetica Neue", "Plus Jakarta Sans", Arial, sans-serif`;
-      ctx.fillText(style.label, cx, cy + 0.5);
-    } else {
-      const r = 13.5;
-      ctx.beginPath();
-      ctx.arc(cx, cy, r, 0, Math.PI * 2);
-      ctx.fillStyle = '#EDF0F5';
-      ctx.fill();
-      ctx.lineWidth = 1.6;
-      ctx.strokeStyle = '#C7CDD8';
-      ctx.stroke();
-      ctx.fillStyle = '#111318';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.font = '800 13px "Helvetica Neue", "Plus Jakarta Sans", Arial, sans-serif';
-      ctx.fillText(`+${item.count}`, cx, cy + 0.5);
-    }
-  });
+  // Bold italicized PATH wordmark
+  ctx.fillStyle = '#FFFFFF';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = 'italic 900 15.5px "Helvetica Neue", "Plus Jakarta Sans", Arial, sans-serif';
+  ctx.fillText('PATH', width / 2 - 0.5, height / 2 - 1.5);
 
   const imgData = ctx.getImageData(0, 0, width, height);
   return {
     width,
     height,
+    data: new Uint8Array(imgData.data.buffer),
+  };
+}
+
+/**
+ * Generates a crisp miniature street-level subway entrance marker sprite
+ * (stairs for regular entry, blue elevator badge for ADA, crimson badge for Exit Only).
+ */
+export function createSubwayEntranceSprite(kind: 'entry' | 'elevator' | 'exit'): {
+  width: number;
+  height: number;
+  data: Uint8Array;
+} {
+  const size = 36;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+
+  const pad = 4;
+  const box = size - pad * 2;
+  const r = 7;
+
+  const drawBox = (x: number, y: number, w: number, h: number, rad: number) => {
+    ctx.beginPath();
+    ctx.moveTo(x + rad, y);
+    ctx.lineTo(x + w - rad, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + rad);
+    ctx.lineTo(x + w, y + h - rad);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - rad, y + h);
+    ctx.lineTo(x + rad, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - rad);
+    ctx.lineTo(x, y + rad);
+    ctx.quadraticCurveTo(x, y, x + rad, y);
+    ctx.closePath();
+  };
+
+  // White outline + subtle shadow
+  ctx.save();
+  ctx.shadowColor = 'rgba(17, 19, 24, 0.28)';
+  ctx.shadowBlur = 4;
+  ctx.shadowOffsetY = 1;
+  drawBox(pad - 1.5, pad - 1.5, box + 3, box + 3, r + 1.5);
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fill();
+  ctx.restore();
+
+  drawBox(pad, pad, box, box, r);
+  ctx.fillStyle = kind === 'elevator' ? '#0062CF' : kind === 'exit' ? '#B91C1C' : '#1E293B';
+  ctx.fill();
+
+  ctx.strokeStyle = '#FFFFFF';
+  ctx.fillStyle = '#FFFFFF';
+  ctx.lineWidth = 2.4;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  if (kind === 'entry') {
+    // Crisp descending staircase steps glyph
+    ctx.beginPath();
+    ctx.moveTo(10, 24);
+    ctx.lineTo(14.5, 24);
+    ctx.lineTo(14.5, 20);
+    ctx.lineTo(19, 20);
+    ctx.lineTo(19, 16);
+    ctx.lineTo(23.5, 16);
+    ctx.lineTo(23.5, 12);
+    ctx.lineTo(26, 12);
+    ctx.stroke();
+  } else if (kind === 'elevator') {
+    // Crisp up/down elevator arrows glyph (distinct from the blue E train bullet)
+    ctx.lineWidth = 2.2;
+    // Up arrow (left)
+    ctx.beginPath();
+    ctx.moveTo(13.5, 24.5);
+    ctx.lineTo(13.5, 11.5);
+    ctx.moveTo(10, 15);
+    ctx.lineTo(13.5, 11.5);
+    ctx.lineTo(17, 15);
+    // Down arrow (right)
+    ctx.moveTo(22.5, 11.5);
+    ctx.lineTo(22.5, 24.5);
+    ctx.moveTo(19, 21);
+    ctx.lineTo(22.5, 24.5);
+    ctx.lineTo(26, 21);
+    ctx.stroke();
+  } else {
+    // Outward arrow for Exit Only
+    ctx.beginPath();
+    ctx.moveTo(12, 23);
+    ctx.lineTo(23, 12);
+    ctx.moveTo(16, 12);
+    ctx.lineTo(23, 12);
+    ctx.lineTo(23, 19);
+    ctx.stroke();
+  }
+
+  const imgData = ctx.getImageData(0, 0, size, size);
+  return {
+    width: size,
+    height: size,
     data: new Uint8Array(imgData.data.buffer),
   };
 }

@@ -932,6 +932,255 @@ def precompute_transfer_walk_sec(stations_list, st_by_id):
 
 transfer_walk_sec = precompute_transfer_walk_sec(stations, station_by_id)
 
+# 12. Load official NYC MTA Subway Entrances & Exits (cached in /tmp/mta_entrances.json)
+ENTRANCES_CACHE = '/tmp/mta_entrances.json'
+ENTRANCES_OUT_PATH = os.path.join(os.path.dirname(OUT_PATH), 'subway-entrances.json')
+
+def load_subway_entrances(stations_list, stop_to_st, st_by_id):
+    raw_rows = []
+    if not os.path.exists(ENTRANCES_CACHE):
+        try:
+            req = urllib.request.Request(
+                'https://data.ny.gov/resource/i9wp-a4ja.json?$limit=5000',
+                headers={'User-Agent': 'mta.davidrayfu.com-build/1.0'},
+            )
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                raw_bytes = resp.read()
+            with open(ENTRANCES_CACHE, 'wb') as f:
+                f.write(raw_bytes)
+        except Exception as exc:
+            print(f"Warning: could not fetch MTA entrances ({exc})")
+    if os.path.exists(ENTRANCES_CACHE):
+        try:
+            raw_rows = json.load(open(ENTRANCES_CACHE))
+        except Exception:
+            raw_rows = []
+
+    entrances_by_station = collections.defaultdict(list)
+    all_entrances = []
+
+    def classify_entrance(etype, entry_ok, exit_ok):
+        et = (etype or 'Stair').strip()
+        et_low = et.lower()
+        en = (entry_ok or 'YES').strip().upper() == 'YES'
+        ex = (exit_ok or 'YES').strip().upper() == 'YES'
+        if not en and ex:
+            return 2, 'Exit Only'
+        if 'elevator' in et_low or 'ramp' in et_low:
+            return 1, 'ADA Elevator' if 'elevator' in et_low else 'ADA Ramp'
+        if 'escalator' in et_low:
+            return 0, 'Escalator'
+        if 'station house' in et_low:
+            return 0, 'Station House'
+        if 'easement' in et_low:
+            return 0, 'Building Entrance'
+        return 0, 'Subway Stairs'
+
+    for r in raw_rows:
+        try:
+            lat = float(r['entrance_latitude'])
+            lon = float(r['entrance_longitude'])
+        except (KeyError, TypeError, ValueError):
+            continue
+        gtfs_id = (r.get('gtfs_stop_id') or '').strip()
+        st_id = stop_to_st.get(gtfs_id)
+        if not st_id or st_id not in st_by_id:
+            # Fallback: nearest MTA station within 180m
+            best_d = 180.0
+            best_id = None
+            for st in stations_list:
+                if st['id'].startswith('PATH_'):
+                    continue
+                d = haversine_m(lat, lon, st['lat'], st['lon'])
+                if d < best_d:
+                    best_d = d
+                    best_id = st['id']
+            st_id = best_id
+        if not st_id:
+            continue
+        kind, label = classify_entrance(
+            r.get('entrance_type'),
+            r.get('entry_allowed'),
+            r.get('exit_allowed'),
+        )
+        # Deduplicate points within 5m of an existing entrance at the same station
+        # Prefer ADA Elevator (1) > Entry (0) > Exit Only (2)
+        priority = {1: 3, 0: 2, 2: 1}
+        merged = False
+        for existing in entrances_by_station[st_id]:
+            if haversine_m(lat, lon, existing[1], existing[0]) <= 5.0:
+                if priority[kind] > priority[existing[3]]:
+                    existing[3] = kind
+                    existing[4] = label
+                merged = True
+                break
+        if not merged:
+            rec = [round(lon, 6), round(lat, 6), st_id, kind, label]
+            entrances_by_station[st_id].append(rec)
+            all_entrances.append(rec)
+
+    # Also add any PATH GTFS location_type == 2 entrances if present
+    path_stops_file = f'{PATH_GTFS_DIR}/stops.txt'
+    if os.path.exists(path_stops_file):
+        path_parent_to_code = {
+            '26733': 'PATH_NWK', '26729': 'PATH_HAR', '26731': 'PATH_JSQ',
+            '26728': 'PATH_GRV', '26727': 'PATH_EXP', '26732': 'PATH_NEW',
+            '26730': 'PATH_HOB', '26734': 'PATH_WTC', '26726': 'PATH_CHR',
+            '26725': 'PATH_09S', '26722': 'PATH_14S', '26723': 'PATH_23S',
+            '26724': 'PATH_33S',
+        }
+        with open(path_stops_file) as f:
+            for r in csv.DictReader(f):
+                if r.get('location_type') == '2':
+                    code = path_parent_to_code.get(r.get('parent_station', ''))
+                    if code and code in st_by_id:
+                        try:
+                            lat, lon = float(r['stop_lat']), float(r['stop_lon'])
+                        except ValueError:
+                            continue
+                        rec = [round(lon, 6), round(lat, 6), code, 0, 'PATH Entrance']
+                        entrances_by_station[code].append(rec)
+                        all_entrances.append(rec)
+
+    return all_entrances, entrances_by_station
+
+subway_entrances, entrances_by_station = load_subway_entrances(stations, stop_to_station, station_by_id)
+
+with open(ENTRANCES_OUT_PATH, 'w') as f:
+    json.dump({'entrances': subway_entrances}, f, separators=(',', ':'))
+print(f"Generated {ENTRANCES_OUT_PATH}: {os.path.getsize(ENTRANCES_OUT_PATH)/1024.0:.1f} KB ({len(subway_entrances)} entrances)")
+
+# 13. Build sleek street-aligned rounded grey station area footprint polygons
+def build_station_area_polygons(stations_list, segs_map, ent_by_st):
+    # Precompute track tangent angle per parent stop from curved_segments
+    stop_angles = collections.defaultdict(list)
+    for key, pts in segs_map.items():
+        if len(pts) < 2:
+            continue
+        u, v = key.split('|')
+        cos_u = math.cos(math.radians(pts[0][1]))
+        dx0 = (pts[1][0] - pts[0][0]) * cos_u
+        dy0 = pts[1][1] - pts[0][1]
+        if dx0 * dx0 + dy0 * dy0 > 1e-14:
+            stop_angles[u].append(math.atan2(dy0, dx0))
+        cos_v = math.cos(math.radians(pts[-1][1]))
+        dx1 = (pts[-1][0] - pts[-2][0]) * cos_v
+        dy1 = pts[-1][1] - pts[-2][1]
+        if dx1 * dx1 + dy1 * dy1 > 1e-14:
+            stop_angles[v].append(math.atan2(dy1, dx1))
+
+    area_features = []
+    m_per_deg_lat = 111320.0
+
+    for st in stations_list:
+        plats = st.get('platforms') or [{'lat': st['lat'], 'lon': st['lon']}]
+        lat0 = st['lat']
+        lon0 = st['lon']
+        m_per_deg_lon = m_per_deg_lat * math.cos(math.radians(lat0))
+
+        def to_m(lon, lat):
+            return ((lon - lon0) * m_per_deg_lon, (lat - lat0) * m_per_deg_lat)
+
+        def to_ll(x, y):
+            return [round(lon0 + x / m_per_deg_lon, 6), round(lat0 + y / m_per_deg_lat, 6)]
+
+        plat_pts = [to_m(p['lon'], p['lat']) for p in plats]
+        # Gather entrances within 105m of any platform (keeps footprints tight to actual station area)
+        near_ent_pts = []
+        for ent in ent_by_st.get(st['id'], []):
+            ex, ey = to_m(ent[0], ent[1])
+            if min(math.hypot(ex - px, ey - py) for px, py in plat_pts) <= 105.0:
+                near_ent_pts.append((ex, ey))
+
+        fit_pts = plat_pts + near_ent_pts
+        is_complex = len(plats) >= 2
+
+        # Determine clean orientation angle (radians in local meter plane)
+        angle = None
+        if len(plat_pts) >= 2:
+            # Align along the two farthest platforms (natural transfer corridor direction)
+            best_d2 = -1.0
+            best_pair = (plat_pts[0], plat_pts[1])
+            for i in range(len(plat_pts)):
+                for j in range(i + 1, len(plat_pts)):
+                    d2 = (plat_pts[j][0] - plat_pts[i][0]) ** 2 + (plat_pts[j][1] - plat_pts[i][1]) ** 2
+                    if d2 > best_d2:
+                        best_d2 = d2
+                        best_pair = (plat_pts[i], plat_pts[j])
+            if best_d2 > 25.0:
+                angle = math.atan2(best_pair[1][1] - best_pair[0][1], best_pair[1][0] - best_pair[0][0])
+
+        if angle is None:
+            # Single-platform station: align with local track tangent
+            angs = []
+            for pid in st.get('stopIds', []):
+                angs.extend(stop_angles.get(pid, []))
+            if angs:
+                # Double-angle circular mean (handles opposite directions cleanly)
+                sx = sum(math.cos(2.0 * a) for a in angs)
+                sy = sum(math.sin(2.0 * a) for a in angs)
+                if sx * sx + sy * sy > 1e-9:
+                    angle = 0.5 * math.atan2(sy, sx)
+
+        if angle is None:
+            # Default to Manhattan grid axis (~61 deg from East = ~29 deg east of North)
+            angle = math.radians(61.0)
+
+        ca, sa = math.cos(angle), math.sin(angle)
+        us = [x * ca + y * sa for x, y in fit_pts]
+        vs = [-x * sa + y * ca for x, y in fit_pts]
+
+        pad_u = 20.0 if is_complex else 18.0
+        pad_v = 18.0 if is_complex else 13.0
+        umin, umax = min(us) - pad_u, max(us) + pad_u
+        vmin, vmax = min(vs) - pad_v, max(vs) + pad_v
+
+        min_len = 66.0 if not is_complex else 76.0
+        min_wid = 28.0 if not is_complex else 36.0
+        if umax - umin < min_len:
+            mid = 0.5 * (umin + umax)
+            umin, umax = mid - min_len / 2.0, mid + min_len / 2.0
+        if vmax - vmin < min_wid:
+            mid = 0.5 * (vmin + vmax)
+            vmin, vmax = mid - min_wid / 2.0, mid + min_wid / 2.0
+
+        # Rounded rectangle with clean corner radius
+        cr = min(10.0, (umax - umin) * 0.22, (vmax - vmin) * 0.35)
+        corners = [
+            (umax - cr, vmax - cr, 0.0, math.pi * 0.5),
+            (umin + cr, vmax - cr, math.pi * 0.5, math.pi),
+            (umin + cr, vmin + cr, math.pi, math.pi * 1.5),
+            (umax - cr, vmin + cr, math.pi * 1.5, math.pi * 2.0),
+        ]
+        ring = []
+        for cu, cv, a0, a1 in corners:
+            for step in range(3):
+                th = a0 + (a1 - a0) * (step / 2.0)
+                u = cu + cr * math.cos(th)
+                v = cv + cr * math.sin(th)
+                rx = u * ca - v * sa
+                ry = u * sa + v * ca
+                ring.append(to_ll(rx, ry))
+        ring.append(ring[0])
+
+        area_features.append({
+            'type': 'Feature',
+            'properties': {
+                'stationId': st['id'],
+                'name': st['name'],
+                'isComplex': 1 if is_complex else 0,
+                'isPath': 1 if st['id'].startswith('PATH_') else 0,
+            },
+            'geometry': {
+                'type': 'Polygon',
+                'coordinates': [ring],
+            },
+        })
+
+    return area_features
+
+station_area_features = build_station_area_polygons(stations, curved_segments, entrances_by_station)
+
 out = {
     'routes': routes,
     'stations': stations,
@@ -940,6 +1189,10 @@ out = {
     'connectors': {
         'type': 'FeatureCollection',
         'features': transfer_connectors,
+    },
+    'stationAreas': {
+        'type': 'FeatureCollection',
+        'features': station_area_features,
     },
     'lines': {
         'type': 'FeatureCollection',
@@ -954,7 +1207,7 @@ with open(OUT_PATH, 'w') as f:
 
 size_kb = os.path.getsize(OUT_PATH) / 1024.0
 print(f"Generated {OUT_PATH}: {size_kb:.1f} KB")
-print(f"Stations: {len(stations)}, Curved segments: {len(curved_segments)}")
+print(f"Stations: {len(stations)}, Station Areas: {len(station_area_features)}, Curved segments: {len(curved_segments)}")
 print(f"Unified trunk track features: {len(features)} (parallel offset runs: {parallel_run_count})")
 print("\nBDFM edges around West 4th / Bway-Laf / Grand / 2 Av / Delancey:")
 watch = {'A32', '637', 'D22', 'F14', 'F15', 'F16', '132'}

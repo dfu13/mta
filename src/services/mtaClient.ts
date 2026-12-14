@@ -166,9 +166,10 @@ async function fetchServiceAlerts(staticData: StaticSubwayData): Promise<Service
 }
 
 export async function loadStaticSubwayData(): Promise<StaticSubwayData> {
-  const [subwayRes, pathSchedRes] = await Promise.all([
+  const [subwayRes, pathSchedRes, entrancesRes] = await Promise.all([
     fetch('/subway-static.json'),
     fetch('/path-schedule.json').catch(() => null),
+    fetch('/subway-entrances.json').catch(() => null),
   ]);
   if (!subwayRes.ok) throw new Error('Failed to load static NYC subway data');
   const data = (await subwayRes.json()) as StaticSubwayData;
@@ -177,6 +178,16 @@ export async function loadStaticSubwayData(): Promise<StaticSubwayData> {
       data.pathSchedule = await pathSchedRes.json();
     } catch {
       // Fall back to headway-based PATH projection if schedule JSON cannot be parsed
+    }
+  }
+  if (entrancesRes && entrancesRes.ok) {
+    try {
+      const parsed = (await entrancesRes.json()) as { entrances?: StaticSubwayData['entrances'] };
+      if (Array.isArray(parsed.entrances)) {
+        data.entrances = parsed.entrances;
+      }
+    } catch {
+      // Ignore entrance JSON parse failures
     }
   }
   return data;
