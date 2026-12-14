@@ -38,9 +38,9 @@ interface SubwayMapProps {
 const NYC_CENTER: [number, number] = [-73.9845, 40.742];
 
 // Pure real-world geographic distance thresholds (meters), completely independent of map zoom
-const PATH_MTA_MERGE_METERS = 105; // groups co-located PATH+MTA hubs (14 St, 23 St, 33 St/Herald Sq, WTC)
-const TRAIN_STATION_MERGE_METERS = 65; // groups trains at or right beside a station platform
-const TRAIN_TRAIN_MERGE_METERS = 65; // groups trains physically right next to each other on track
+const PATH_MTA_MERGE_METERS = 30; // groups truly stacked PATH+MTA stops (14 St, 23 St)
+const TRAIN_STATION_MERGE_METERS = 25; // groups trains physically right on top of a station platform
+const TRAIN_TRAIN_MERGE_METERS = 25; // groups trains physically overlapping on track
 
 const NYC_COS_LAT = Math.cos((40.74 * Math.PI) / 180);
 const METERS_PER_DEG_LAT = 111_320;
@@ -290,7 +290,10 @@ function buildMapEntitiesScene(
     const gx = Math.floor(tlon / CELL_LON);
     const gy = Math.floor(tlat / CELL_LAT);
     let bestPlat: PlatformNode | null = null;
-    let bestPlatDist = t.status === 'STOPPED_AT' ? Math.max(TRAIN_STATION_MERGE_METERS, 90) : TRAIN_STATION_MERGE_METERS;
+    let bestPlatDist =
+      t.status === 'STOPPED_AT'
+        ? Math.max(TRAIN_STATION_MERGE_METERS, 35)
+        : TRAIN_STATION_MERGE_METERS;
 
     for (let dx = -1; dx <= 1; dx++) {
       for (let dy = -1; dy <= 1; dy++) {
