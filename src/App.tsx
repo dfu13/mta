@@ -40,6 +40,7 @@ import { DestinationCard } from './components/DestinationCard';
 import { DestinationModal } from './components/DestinationModal';
 import { DestinationIconGlyph } from './components/DestinationIconGlyph';
 import { RouteBullet } from './components/RouteBullet';
+import { RouteNavigationView } from './components/RouteNavigationView';
 import { TrainInspector } from './components/TrainInspector';
 import {
   buildTripIndex,
@@ -50,6 +51,7 @@ import {
   isDestinationActive,
   loadDestinations,
   saveDestinations,
+  type DestinationOption,
 } from './utils/destinations';
 import {
   FILTER_ROUTES,
@@ -100,6 +102,11 @@ export function App() {
     restoreSpaRedirectAndReadStation()
   );
   const [selectedTrainId, setSelectedTrainId] = useState<string | null>(null);
+  const [activeNavigation, setActiveNavigation] = useState<{
+    option: DestinationOption;
+    destStation: Station;
+    destinationLabel?: string;
+  } | null>(null);
   const [activeLineFilter, setActiveLineFilter] = useState<string | null>(null);
   const [lineFilterOpen, setLineFilterOpen] = useState(false);
 
@@ -298,6 +305,7 @@ export function App() {
     (rawId: string) => {
       const stationId = resolveStationId(rawId);
       const st = stationById.get(stationId);
+      setActiveNavigation(null);
       setSelectedStationId(stationId);
       setSelectedTrainId(null);
       setLineFilterOpen(false);
@@ -314,15 +322,42 @@ export function App() {
   );
 
   const handleBackFromStop = useCallback(() => {
+    setActiveNavigation(null);
     setSelectedStationId(null);
     if (window.location.pathname !== '/') {
       window.history.pushState({}, '', '/');
     }
   }, []);
 
+  const handleSelectRouteOption = useCallback(
+    (option: DestinationOption, destStation: Station, destinationLabel?: string) => {
+      setSelectedTrainId(null);
+      setLineFilterOpen(false);
+      setActiveNavigation({ option, destStation, destinationLabel });
+    },
+    []
+  );
+
+  const handleBackFromNavigation = useCallback(() => {
+    setActiveNavigation(null);
+  }, []);
+
+  const handleCloseNavigation = useCallback(() => {
+    setActiveNavigation(null);
+    setSelectedStationId(null);
+    if (window.location.pathname !== '/') {
+      window.history.pushState({}, '', '/');
+    }
+  }, []);
+
+  const handleViewNavigationOnMap = useCallback(() => {
+    setActiveView('map');
+  }, []);
+
   const handleSwitchTab = useCallback((view: 'map' | 'stops') => {
     setActiveView(view);
     setLineFilterOpen(false);
+    setActiveNavigation(null);
     setSelectedStationId(null);
     setSelectedTrainId(null);
     if (window.location.pathname !== '/') {
@@ -406,6 +441,7 @@ export function App() {
 
   const handleSelectTrain = useCallback((train: LiveTrain | null) => {
     if (train) {
+      setActiveNavigation(null);
       setSelectedStationId(null);
       setLineFilterOpen(false);
       if (window.location.pathname !== '/') {
@@ -420,6 +456,7 @@ export function App() {
   const handleSelectTrainFromStop = useCallback(
     (train: LiveTrain) => {
       setActiveView('map');
+      setActiveNavigation(null);
       setSelectedStationId(null);
       setLineFilterOpen(false);
       if (activeLineFilter && !routeMatchesFilter(train.routeId, activeLineFilter)) {
@@ -739,6 +776,8 @@ export function App() {
         trains={liveData?.trains ?? []}
         selectedStationId={selectedStation?.id ?? null}
         selectedTrainId={selectedTrainId}
+        activeRoute={activeNavigation?.option ?? null}
+        activeRouteDest={activeNavigation?.destStation ?? null}
         favoriteIds={favoriteIds}
         activeLineFilter={activeLineFilter}
         userLocation={userLocation}
@@ -971,7 +1010,7 @@ export function App() {
       )}
 
       {/* Selected Live Train Floating Inspector (Map View) */}
-      {activeView === 'map' && selectedTrain && !selectedStation && (
+      {activeView === 'map' && selectedTrain && !selectedStation && !activeNavigation && (
         <TrainInspector
           train={selectedTrain}
           nowMs={nowMs}
@@ -1205,6 +1244,7 @@ export function App() {
                             route={route}
                             nowMs={nowMs}
                             onSelectStation={handleSelectStation}
+                            onSelectRouteOption={handleSelectRouteOption}
                             onEdit={handleOpenEditDestination}
                           />
                         ))}
@@ -1310,46 +1350,67 @@ export function App() {
         </section>
       )}
 
-      {/* STOP DEPARTURES VIEW (Opens cleanly from EITHER Map or Favorites & Nearby) */}
-      {selectedStation && (
+      {/* STOP DEPARTURES & STEP-BY-STEP NAVIGATION VIEW (Opens cleanly from EITHER Map or Destinations & Favorites) */}
+      {(activeNavigation || selectedStation) && (
         <>
           {activeView === 'stops' && (
             <div
               className="stop-drawer-backdrop"
-              onClick={handleBackFromStop}
+              onClick={activeNavigation ? handleCloseNavigation : handleBackFromStop}
               aria-hidden="true"
             />
           )}
           <aside
             className={`stop-drawer-panel ${activeView === 'stops' ? 'over-stops' : ''}`}
-            aria-label="Station Departures"
+            aria-label={activeNavigation ? 'Step-by-Step Directions' : 'Station Departures'}
           >
-            <StopView
-              station={selectedStation}
-              allStationsById={stationById}
-              transferWalkSec={staticData?.transferWalkSec}
-              liveData={liveData}
-              isRefreshing={isRefreshing}
-              isFavorite={favoriteIds.has(selectedStation.id)}
-              stationDestinations={destinationsByStation.get(selectedStation.id) ?? []}
-              routeToStation={selectedStationRoute}
-              walkEstimate={walkByStation.get(selectedStation.id) ?? null}
-              hasNycLocation={hasNycLocation}
-              userLocation={userLocation}
-              nowMs={nowMs}
-              backLabel={activeView === 'stops' ? 'Back' : 'Map'}
-              showViewOnMap={activeView === 'stops'}
-              onBack={handleBackFromStop}
-              onViewOnMap={handleViewSelectedOnMap}
-              onRefresh={() => void fetchLive(true)}
-              onToggleFavorite={handleToggleFavorite}
-              onAddDestination={handleOpenAddDestination}
-              onEditDestination={handleOpenEditDestination}
-              onSelectStation={handleSelectStation}
-              onSelectTrain={handleSelectTrainFromStop}
-              onRequestLocation={() => requestUserLocation(true)}
-              onUseMidtownDemo={handleUseMidtownDemo}
-            />
+            {activeNavigation ? (
+              <RouteNavigationView
+                option={activeNavigation.option}
+                destStation={activeNavigation.destStation}
+                destinationLabel={activeNavigation.destinationLabel}
+                allStationsById={stationById}
+                transferWalkSec={staticData?.transferWalkSec}
+                liveData={liveData}
+                userLocation={userLocation}
+                nowMs={nowMs}
+                backLabel={selectedStation ? selectedStation.name : 'Back'}
+                showViewOnMap={activeView === 'stops'}
+                onBack={handleBackFromNavigation}
+                onViewOnMap={handleViewNavigationOnMap}
+                onClose={handleCloseNavigation}
+                onSelectStation={handleSelectStation}
+                onTrackTrain={handleSelectTrainFromStop}
+              />
+            ) : selectedStation ? (
+              <StopView
+                station={selectedStation}
+                allStationsById={stationById}
+                transferWalkSec={staticData?.transferWalkSec}
+                liveData={liveData}
+                isRefreshing={isRefreshing}
+                isFavorite={favoriteIds.has(selectedStation.id)}
+                stationDestinations={destinationsByStation.get(selectedStation.id) ?? []}
+                routeToStation={selectedStationRoute}
+                walkEstimate={walkByStation.get(selectedStation.id) ?? null}
+                hasNycLocation={hasNycLocation}
+                userLocation={userLocation}
+                nowMs={nowMs}
+                backLabel={activeView === 'stops' ? 'Back' : 'Map'}
+                showViewOnMap={activeView === 'stops'}
+                onBack={handleBackFromStop}
+                onViewOnMap={handleViewSelectedOnMap}
+                onRefresh={() => void fetchLive(true)}
+                onToggleFavorite={handleToggleFavorite}
+                onAddDestination={handleOpenAddDestination}
+                onEditDestination={handleOpenEditDestination}
+                onSelectStation={handleSelectStation}
+                onSelectTrain={handleSelectTrainFromStop}
+                onSelectRouteOption={handleSelectRouteOption}
+                onRequestLocation={() => requestUserLocation(true)}
+                onUseMidtownDemo={handleUseMidtownDemo}
+              />
+            ) : null}
           </aside>
         </>
       )}

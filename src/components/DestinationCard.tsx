@@ -1,6 +1,10 @@
 import { ArrowRight, Navigation, Pencil } from 'lucide-react';
 import type { SavedDestination, Station } from '../types';
-import { NEARBY_WALK_MAX_MINUTES, type DestinationRouteResult } from '../utils/destinations';
+import {
+  NEARBY_WALK_MAX_MINUTES,
+  type DestinationOption,
+  type DestinationRouteResult,
+} from '../utils/destinations';
 import { formatDistance } from '../utils/transit';
 import { DestinationIconGlyph } from './DestinationIconGlyph';
 import { getUpcomingRouteOptions, RouteOptionsList } from './RouteOptionsList';
@@ -11,6 +15,7 @@ interface DestinationCardProps {
   route: DestinationRouteResult | null;
   nowMs: number;
   onSelectStation: (stationId: string) => void;
+  onSelectRouteOption: (option: DestinationOption, destStation: Station, label: string) => void;
   onEdit: (destination: SavedDestination) => void;
 }
 
@@ -20,6 +25,7 @@ export function DestinationCard({
   route,
   nowMs,
   onSelectStation,
+  onSelectRouteOption,
   onEdit,
 }: DestinationCardProps) {
   const upcomingOptions = getUpcomingRouteOptions(route, nowMs, 6);
@@ -120,6 +126,7 @@ export function DestinationCard({
         nowMs={nowMs}
         maxOptions={6}
         onSelectStation={onSelectStation}
+        onSelectOption={(opt) => onSelectRouteOption(opt, destStation, destination.label)}
       />
     </article>
   );

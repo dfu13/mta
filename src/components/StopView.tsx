@@ -19,6 +19,7 @@ import {
   formatScheduleSummary,
   getTransferWalkMinutes,
   NEARBY_WALK_MAX_MINUTES,
+  type DestinationOption,
   type DestinationRouteResult,
 } from '../utils/destinations';
 import { DestinationIconGlyph } from './DestinationIconGlyph';
@@ -55,6 +56,7 @@ interface StopViewProps {
   onEditDestination: (destination: SavedDestination) => void;
   onSelectStation: (stationId: string) => void;
   onSelectTrain: (train: LiveTrain) => void;
+  onSelectRouteOption: (option: DestinationOption, destStation: Station) => void;
   onRequestLocation: () => void;
   onUseMidtownDemo: () => void;
 }
@@ -91,6 +93,7 @@ export function StopView({
   onEditDestination,
   onSelectStation,
   onSelectTrain,
+  onSelectRouteOption,
   onRequestLocation,
   onUseMidtownDemo,
 }: StopViewProps) {
@@ -429,6 +432,7 @@ export function StopView({
                   nowMs={nowMs}
                   maxOptions={4}
                   onSelectStation={onSelectStation}
+                  onSelectOption={(opt) => onSelectRouteOption(opt, station)}
                 />
               ) : (
                 <div className="get-here-prompt">

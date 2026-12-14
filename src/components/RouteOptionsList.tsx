@@ -9,11 +9,21 @@ import {
 import { formatClockTime, formatMinutesAway } from '../utils/transit';
 import { RouteBullet } from './RouteBullet';
 
-export function formatTransferSummary(itin: DestinationItinerary, compact = false): string {
+export function formatTransferSummary(
+  itin: DestinationItinerary & { alightStation?: Station; finalWalkMinutes?: number },
+  compact = false
+): string {
   const durText = `${itin.connectionTiming ? '~' : ''}${itin.totalMinutes} min`;
+  const egressSuffix =
+    itin.alightStation && itin.finalWalkMinutes
+      ? ` · exit ${itin.alightStation.name} + ${itin.finalWalkMinutes}m walk`
+      : '';
   if (itin.legs.length === 1) {
     const leg = itin.legs[0];
     const stopsText = leg.stopCount === 1 ? '1 stop' : `${leg.stopCount} stops`;
+    if (egressSuffix) {
+      return compact ? `Direct${egressSuffix}` : `Direct · ${durText}${egressSuffix}`;
+    }
     return compact ? `Direct · ${stopsText}` : `Direct · ${durText} · ${stopsText}`;
   }
   if (itin.legs.length === 2) {
@@ -24,11 +34,13 @@ export function formatTransferSummary(itin: DestinationItinerary, compact = fals
         : `${leg1.toStationName} → ${leg2.fromStationName}`;
     const dirHint = leg1.routeId === leg2.routeId ? ` (to ${leg2.headsign})` : '';
     return compact
-      ? `via ${xferLabel}${dirHint}`
-      : `Transfer at ${xferLabel}${dirHint} · ${durText}`;
+      ? `via ${xferLabel}${dirHint}${egressSuffix}`
+      : `Transfer at ${xferLabel}${dirHint} · ${durText}${egressSuffix}`;
   }
   const names = itin.legs.slice(0, -1).map((l) => l.toStationName);
-  return compact ? `via ${names.join(', ')}` : `Via ${names.join(', ')} · ${durText}`;
+  return compact
+    ? `via ${names.join(', ')}${egressSuffix}`
+    : `Via ${names.join(', ')} · ${durText}${egressSuffix}`;
 }
 
 function arrivalTooltip(timing?: 'scheduled' | 'estimated'): string | undefined {
@@ -57,6 +69,7 @@ interface RouteOptionsListProps {
   nowMs: number;
   maxOptions?: number;
   onSelectStation: (stationId: string) => void;
+  onSelectOption?: (option: DestinationOption) => void;
 }
 
 export function RouteOptionsList({
@@ -65,6 +78,7 @@ export function RouteOptionsList({
   nowMs,
   maxOptions = 6,
   onSelectStation,
+  onSelectOption,
 }: RouteOptionsListProps) {
   if (!route) {
     return <div className="dest-card-empty">Finding live trains&hellip;</div>;
@@ -102,11 +116,8 @@ export function RouteOptionsList({
         const subline = hasMultipleOrigins
           ? `To ${firstLeg.headsign} · ${formatTransferSummary(opt, true)}`
           : formatTransferSummary(opt, false);
-        return (
-          <div
-            key={`${opt.originStation.id}-${firstLeg.tripId}-${opt.departTime}-${opt.arriveTime}`}
-            className="dest-itin-row"
-          >
+        const rowContent = (
+          <>
             <div className="dest-itin-left">
               <div className="dest-itin-bullets">
                 {opt.legs.map((leg, idx) => (
@@ -125,14 +136,18 @@ export function RouteOptionsList({
               <div className="dest-itin-info">
                 {hasMultipleOrigins ? (
                   <div className="dest-itin-origin-row">
-                    <button
-                      type="button"
-                      className="dest-itin-origin-btn"
-                      onClick={() => onSelectStation(opt.originStation.id)}
-                      title={`Open ${opt.originStation.name} departures`}
-                    >
-                      {opt.originStation.name}
-                    </button>
+                    {onSelectOption ? (
+                      <span className="dest-itin-headsign">{opt.originStation.name}</span>
+                    ) : (
+                      <button
+                        type="button"
+                        className="dest-itin-origin-btn"
+                        onClick={() => onSelectStation(opt.originStation.id)}
+                        title={`Open ${opt.originStation.name} departures`}
+                      >
+                        {opt.originStation.name}
+                      </button>
+                    )}
                     <span className="dest-itin-walk">{opt.walkMinutes}m walk</span>
                   </div>
                 ) : (
@@ -145,14 +160,39 @@ export function RouteOptionsList({
                 </div>
               </div>
             </div>
-            <div className="dest-itin-right">
-              <div className={`dest-itin-eta ${eta.imminent ? 'imminent' : ''}`}>
-                {eta.text}
+            <div className="dest-itin-right-group">
+              <div className="dest-itin-right">
+                <div className={`dest-itin-eta ${eta.imminent ? 'imminent' : ''}`}>
+                  {eta.text}
+                </div>
+                <div className="dest-itin-arr" title={arrivalTooltip(opt.connectionTiming)}>
+                  {opt.connectionTiming ? '~arr' : 'arr'} {formatClockTime(opt.arriveTime)}
+                </div>
               </div>
-              <div className="dest-itin-arr" title={arrivalTooltip(opt.connectionTiming)}>
-                {opt.connectionTiming ? '~arr' : 'arr'} {formatClockTime(opt.arriveTime)}
-              </div>
+              {onSelectOption && (
+                <ChevronRight
+                  size={15}
+                  className="dest-itin-nav-chevron"
+                  aria-hidden="true"
+                />
+              )}
             </div>
+          </>
+        );
+        const key = `${opt.originStation.id}-${firstLeg.tripId}-${opt.departTime}-${opt.arriveTime}`;
+        return onSelectOption ? (
+          <button
+            key={key}
+            type="button"
+            className="dest-itin-row clickable"
+            onClick={() => onSelectOption(opt)}
+            title={`View step-by-step directions to ${destStation.name}`}
+          >
+            {rowContent}
+          </button>
+        ) : (
+          <div key={key} className="dest-itin-row">
+            {rowContent}
           </div>
         );
       })}
