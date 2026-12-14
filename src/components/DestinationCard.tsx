@@ -72,7 +72,7 @@ export function DestinationCard({
                   </button>
                 </span>
                 <span className="dest-origin-dist">
-                  {formatDistance(singleOrigin.originDistanceMiles)}
+                  {formatDistance(singleOrigin.originDistanceMiles, singleOrigin.originWalkSec)}
                 </span>
                 {route.isFallbackOrigin && (
                   <span className="dest-origin-note">Nearest active</span>
@@ -92,7 +92,7 @@ export function DestinationCard({
                   </button>
                 </span>
                 <span className="dest-origin-dist">
-                  {formatDistance(route.originDistanceMiles)}
+                  {formatDistance(route.originDistanceMiles, route.originWalkSec)}
                 </span>
               </div>
             ) : (

@@ -12,12 +12,27 @@ import {
   Star,
   X,
 } from 'lucide-react';
-import type { LiveTrain, SavedDestination, Station, StaticSubwayData } from './types';
+import type {
+  LiveTrain,
+  SavedDestination,
+  Station,
+  StaticSubwayData,
+  WalkEstimate,
+} from './types';
 import {
   fetchLiveMtaSnapshot,
   loadStaticSubwayData,
   type LiveClientSnapshot,
 } from './services/mtaClient';
+import {
+  closestPlatformToPoint,
+  estimateFallbackWalk,
+  fetchPedestrianWalkMatrix,
+  getCachedWalksForOrigin,
+  getOriginCellKey,
+  MAX_ROUTED_STRAIGHT_MILES,
+  MAX_WALK_MATRIX_TARGETS,
+} from './services/walkingClient';
 import { SubwayMap, type UserLocation } from './components/SubwayMap';
 import { StopView } from './components/StopView';
 import { StationCard } from './components/StationCard';
@@ -38,7 +53,6 @@ import {
 } from './utils/destinations';
 import {
   FILTER_ROUTES,
-  haversineMiles,
   isWithinNycMetro,
   routeMatchesFilter,
 } from './utils/transit';
@@ -398,14 +412,131 @@ export function App() {
     return liveData.trains.find((t) => t.tripId === selectedTrainId) ?? null;
   }, [selectedTrainId, liveData]);
 
-  const distanceByStation = useMemo(() => {
+  const straightDistanceByStation = useMemo(() => {
     const map = new Map<string, number>();
     if (!userLocation || !staticData) return map;
     for (const st of staticData.stations) {
-      map.set(st.id, haversineMiles(userLocation.lat, userLocation.lon, st.lat, st.lon));
+      map.set(st.id, closestPlatformToPoint(st, userLocation.lat, userLocation.lon).straightMiles);
     }
     return map;
   }, [userLocation, staticData]);
+
+  const hasNycLocation = Boolean(
+    userLocation && isWithinNycMetro(userLocation.lat, userLocation.lon)
+  );
+
+  const originCellKey =
+    hasNycLocation && userLocation
+      ? getOriginCellKey(userLocation.lat, userLocation.lon)
+      : null;
+
+  const [routedWalksState, setRoutedWalksState] = useState<{
+    cellKey: string | null;
+    map: Map<string, WalkEstimate>;
+  }>({ cellKey: null, map: new Map() });
+
+  // Prioritized stations within walking distance for one batched Valhalla pedestrian matrix call
+  const walkMatrixCandidates = useMemo(() => {
+    if (!staticData || !hasNycLocation || !userLocation) return [];
+    const byStraight = [...staticData.stations].sort(
+      (a, b) =>
+        (straightDistanceByStation.get(a.id) ?? 999) -
+        (straightDistanceByStation.get(b.id) ?? 999)
+    );
+    const chosen: Station[] = [];
+    const seen = new Set<string>();
+    const addIfWalkable = (st: Station | undefined) => {
+      if (!st || seen.has(st.id)) return;
+      const d = straightDistanceByStation.get(st.id) ?? 999;
+      if (d > MAX_ROUTED_STRAIGHT_MILES) return;
+      seen.add(st.id);
+      chosen.push(st);
+    };
+
+    // Always include the closest 22 stations (covers nearby list + 10-min walk routing)
+    for (const st of byStraight.slice(0, 22)) {
+      addIfWalkable(st);
+    }
+    // Also include selected stop, favorites, and saved destinations if within walking range
+    if (selectedStation) addIfWalkable(selectedStation);
+    for (const favId of favoriteIdsList) {
+      if (chosen.length >= MAX_WALK_MATRIX_TARGETS) break;
+      addIfWalkable(stationById.get(favId));
+    }
+    for (const dest of destinations) {
+      if (chosen.length >= MAX_WALK_MATRIX_TARGETS) break;
+      addIfWalkable(stationById.get(dest.stationId));
+    }
+    return chosen.slice(0, MAX_WALK_MATRIX_TARGETS);
+  }, [
+    staticData,
+    hasNycLocation,
+    userLocation,
+    straightDistanceByStation,
+    selectedStation,
+    favoriteIdsList,
+    destinations,
+    stationById,
+  ]);
+
+  const walkMatrixKey = useMemo(() => {
+    if (!originCellKey || walkMatrixCandidates.length === 0) return '';
+    return `${originCellKey}|${walkMatrixCandidates.map((s) => s.id).join(',')}`;
+  }, [originCellKey, walkMatrixCandidates]);
+
+  useEffect(() => {
+    if (!originCellKey || !userLocation || walkMatrixCandidates.length === 0) {
+      setRoutedWalksState((prev) =>
+        prev.cellKey === null && prev.map.size === 0 ? prev : { cellKey: null, map: new Map() }
+      );
+      return;
+    }
+
+    const cached = getCachedWalksForOrigin(userLocation.lat, userLocation.lon);
+    if (cached) {
+      setRoutedWalksState({ cellKey: originCellKey, map: new Map(cached) });
+      const allPresent = walkMatrixCandidates.every((st) => cached.has(st.id));
+      if (allPresent) return;
+    }
+
+    const controller = new AbortController();
+    void fetchPedestrianWalkMatrix(
+      userLocation.lat,
+      userLocation.lon,
+      walkMatrixCandidates,
+      controller.signal
+    ).then((result) => {
+      if (controller.signal.aborted || result.size === 0) return;
+      setRoutedWalksState({ cellKey: originCellKey, map: result });
+    });
+
+    return () => controller.abort();
+  }, [walkMatrixKey, originCellKey]);
+
+  const walkByStation = useMemo(() => {
+    const map = new Map<string, WalkEstimate>();
+    if (!userLocation || !staticData) return map;
+    const activeRouted =
+      originCellKey && routedWalksState.cellKey === originCellKey ? routedWalksState.map : null;
+    for (const st of staticData.stations) {
+      const routed = activeRouted?.get(st.id);
+      if (routed) {
+        map.set(st.id, routed);
+      } else {
+        const straight = straightDistanceByStation.get(st.id) ?? 999;
+        map.set(st.id, estimateFallbackWalk(straight));
+      }
+    }
+    return map;
+  }, [userLocation, staticData, originCellKey, routedWalksState, straightDistanceByStation]);
+
+  const distanceByStation = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const [id, walk] of walkByStation.entries()) {
+      map.set(id, walk.distanceMiles);
+    }
+    return map;
+  }, [walkByStation]);
 
   const filterStationsByQuery = useCallback(
     (query: string, limit: number) => {
@@ -421,13 +552,13 @@ export function App() {
           const aExact = a.name.toLowerCase().startsWith(q) ? 0 : 1;
           const bExact = b.name.toLowerCase().startsWith(q) ? 0 : 1;
           if (aExact !== bExact) return aExact - bExact;
-          const da = distanceByStation.get(a.id) ?? 999;
-          const db = distanceByStation.get(b.id) ?? 999;
+          const da = walkByStation.get(a.id)?.durationSec ?? 999_999;
+          const db = walkByStation.get(b.id)?.durationSec ?? 999_999;
           return da - db;
         })
         .slice(0, limit);
     },
-    [staticData, distanceByStation]
+    [staticData, walkByStation]
   );
 
   const mapSearchResults = useMemo(
@@ -440,16 +571,14 @@ export function App() {
     [filterStationsByQuery, stopsSearchQuery]
   );
 
-  const hasNycLocation = Boolean(
-    userLocation && isWithinNycMetro(userLocation.lat, userLocation.lon)
-  );
-
   const sortedStationsByDistance = useMemo(() => {
     if (!staticData || !hasNycLocation) return [];
     return [...staticData.stations].sort(
-      (a, b) => (distanceByStation.get(a.id) ?? 999) - (distanceByStation.get(b.id) ?? 999)
+      (a, b) =>
+        (walkByStation.get(a.id)?.durationSec ?? 999_999) -
+        (walkByStation.get(b.id)?.durationSec ?? 999_999)
     );
-  }, [staticData, hasNycLocation, distanceByStation]);
+  }, [staticData, hasNycLocation, walkByStation]);
 
   const nearbyStations = useMemo(() => {
     if (!staticData) return [];
@@ -502,10 +631,11 @@ export function App() {
             ? computeDestinationRoute(
                 dest,
                 sortedStationsByDistance,
-                distanceByStation,
+                walkByStation,
                 tripIndex,
                 stationById,
-                nowSec
+                nowSec,
+                staticData?.transferWalkSec
               )
             : null;
         const nextActiveLabel = isActive ? null : formatNextActiveLabel(dest.schedule, evalMs);
@@ -515,9 +645,10 @@ export function App() {
     destinations,
     stationById,
     sortedStationsByDistance,
-    distanceByStation,
+    walkByStation,
     tripIndex,
     hasNycLocation,
+    staticData?.transferWalkSec,
     minuteBucket,
   ]);
 
@@ -541,10 +672,11 @@ export function App() {
     return computeRouteToStation(
       selectedStation.id,
       sortedStationsByDistance,
-      distanceByStation,
+      walkByStation,
       tripIndex,
       stationById,
-      nowSec
+      nowSec,
+      staticData?.transferWalkSec
     );
   }, [
     selectedStation,
@@ -552,8 +684,9 @@ export function App() {
     tripIndex,
     destinationStates,
     sortedStationsByDistance,
-    distanceByStation,
+    walkByStation,
     stationById,
+    staticData?.transferWalkSec,
     minuteBucket,
   ]);
 
@@ -866,7 +999,7 @@ export function App() {
                           key={st.id}
                           station={st}
                           nextArrivals={liveData?.nextByStation[st.id] ?? []}
-                          distanceMiles={distanceByStation.get(st.id) ?? null}
+                          walkEstimate={walkByStation.get(st.id) ?? null}
                           isFavorite={favoriteIds.has(st.id)}
                           destinationLabels={destinationsByStation.get(st.id)?.map((d) => d.label)}
                           nowMs={nowMs}
@@ -1088,7 +1221,7 @@ export function App() {
                             key={st.id}
                             station={st}
                             nextArrivals={liveData?.nextByStation[st.id] ?? []}
-                            distanceMiles={distanceByStation.get(st.id) ?? null}
+                            walkEstimate={walkByStation.get(st.id) ?? null}
                             isFavorite={true}
                             destinationLabels={destinationsByStation.get(st.id)?.map((d) => d.label)}
                             nowMs={nowMs}
@@ -1127,7 +1260,7 @@ export function App() {
                           key={st.id}
                           station={st}
                           nextArrivals={liveData?.nextByStation[st.id] ?? []}
-                          distanceMiles={distanceByStation.get(st.id) ?? null}
+                          walkEstimate={walkByStation.get(st.id) ?? null}
                           isFavorite={favoriteIds.has(st.id)}
                           destinationLabels={destinationsByStation.get(st.id)?.map((d) => d.label)}
                           nowMs={nowMs}
@@ -1161,11 +1294,13 @@ export function App() {
             <StopView
               station={selectedStation}
               allStationsById={stationById}
+              transferWalkSec={staticData?.transferWalkSec}
               liveData={liveData}
               isRefreshing={isRefreshing}
               isFavorite={favoriteIds.has(selectedStation.id)}
               stationDestinations={destinationsByStation.get(selectedStation.id) ?? []}
               routeToStation={selectedStationRoute}
+              walkEstimate={walkByStation.get(selectedStation.id) ?? null}
               hasNycLocation={hasNycLocation}
               userLocation={userLocation}
               nowMs={nowMs}

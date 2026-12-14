@@ -123,14 +123,16 @@ export function haversineMiles(lat1: number, lon1: number, lat2: number, lon2: n
   return 2 * R * Math.asin(Math.sqrt(a));
 }
 
-export function formatDistance(miles: number): string {
+export function formatDistance(miles: number, walkSec?: number): string {
+  const walkMin =
+    walkSec !== undefined
+      ? Math.max(1, Math.round(walkSec / 60))
+      : Math.max(1, Math.round(miles * 25)); // ~1.25x street-grid fallback
   if (miles < 0.12) {
     const ft = Math.round(miles * 5280);
-    const walkMin = Math.max(1, Math.round(miles * 20));
     return `${ft} ft · ${walkMin}m walk`;
   }
   if (miles < 10) {
-    const walkMin = Math.max(1, Math.round(miles * 20));
     return `${miles.toFixed(2)} mi · ${walkMin}m walk`;
   }
   return `${miles.toFixed(1)} mi`;

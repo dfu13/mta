@@ -4,6 +4,7 @@ import math
 import heapq
 import collections
 import os
+import urllib.request
 
 GTFS_DIR = '/tmp/gtfs_subway'
 OUT_PATH = os.path.join(
@@ -858,6 +859,79 @@ parent_stops_out = {
     if stop_to_station.get(pid) in station_by_id
 }
 
+# 11. Precompute OSM street-grid pedestrian walking seconds for all out-of-system transfer pairs
+def precompute_transfer_walk_sec(stations_list, st_by_id):
+    pairs = set()
+    for st in stations_list:
+        for nb in st.get('transfers', []):
+            if nb in st_by_id and nb != st['id']:
+                a, b = sorted((st['id'], nb))
+                pairs.add((a, b))
+    if not pairs:
+        return {}
+
+    # For each pair, find the closest pair of platform coordinates
+    pair_coords = []
+    for a, b in sorted(pairs):
+        sa, sb = st_by_id[a], st_by_id[b]
+        pa = sa.get('platforms') or [{'lat': sa['lat'], 'lon': sa['lon']}]
+        pb = sb.get('platforms') or [{'lat': sb['lat'], 'lon': sb['lon']}]
+        best_d = float('inf')
+        best_pair = (pa[0], pb[0])
+        for p1 in pa:
+            for p2 in pb:
+                d = haversine_m(p1['lat'], p1['lon'], p2['lat'], p2['lon'])
+                if d < best_d:
+                    best_d = d
+                    best_pair = (p1, p2)
+        pair_coords.append((f"{a}|{b}", best_pair[0], best_pair[1]))
+
+    # Group by first endpoint so each Valhalla request is a tiny 1xK matrix
+    by_src = collections.defaultdict(list)
+    for k, p1, p2 in pair_coords:
+        src_key = (round(p1['lat'], 6), round(p1['lon'], 6))
+        by_src[src_key].append((k, round(p2['lat'], 6), round(p2['lon'], 6)))
+
+    walk_sec = {}
+    try:
+        for (slat, slon), targets_list in by_src.items():
+            payload = json.dumps({
+                'sources': [{'lat': slat, 'lon': slon}],
+                'targets': [{'lat': tlat, 'lon': tlon} for _, tlat, tlon in targets_list],
+                'costing': 'pedestrian',
+                'costing_options': {
+                    'pedestrian': {
+                        'use_ferry': 0,
+                        'walking_speed': 5.0,
+                    }
+                },
+                'units': 'miles',
+            }).encode('utf-8')
+            req = urllib.request.Request(
+                'https://valhalla1.openstreetmap.de/sources_to_targets',
+                data=payload,
+                headers={'Content-Type': 'application/json', 'User-Agent': 'mta.davidrayfu.com-build/1.0'},
+                method='POST',
+            )
+            with urllib.request.urlopen(req, timeout=12) as resp:
+                data = json.loads(resp.read().decode('utf-8'))
+            row = (data.get('sources_to_targets') or [[]])[0]
+            for idx, (k, _, _) in enumerate(targets_list):
+                if idx < len(row):
+                    t = row[idx].get('time')
+                    if isinstance(t, (int, float)) and t >= 0:
+                        walk_sec[k] = int(round(t))
+        print(f"Precomputed OSM street-grid transfer walk times for {len(walk_sec)}/{len(pairs)} pairs:")
+        for k in sorted(walk_sec):
+            a, b = k.split('|')
+            print(f"  {a} ({st_by_id[a]['name']}) <-> {b} ({st_by_id[b]['name']}): {walk_sec[k]}s street walk")
+        return walk_sec
+    except Exception as exc:
+        print(f"Warning: could not precompute Valhalla transfer walk times ({exc}); runtime fallback will be used.")
+        return {}
+
+transfer_walk_sec = precompute_transfer_walk_sec(stations, station_by_id)
+
 out = {
     'routes': routes,
     'stations': stations,
@@ -871,6 +945,7 @@ out = {
         'type': 'FeatureCollection',
         'features': features,
     },
+    'transferWalkSec': transfer_walk_sec,
 }
 
 os.makedirs(os.path.dirname(OUT_PATH), exist_ok=True)

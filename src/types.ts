@@ -93,7 +93,18 @@ export interface StaticSubwayData {
     type: 'FeatureCollection';
     features: LineFeature[];
   };
+  /** Precomputed OSM street-grid pedestrian walking seconds keyed by sorted "stationA|stationB" */
+  transferWalkSec?: Record<string, number>;
   pathSchedule?: PathScheduleData;
+}
+
+export interface WalkEstimate {
+  /** Walking distance in miles (street-grid distance when routed, straight-line when fallback). */
+  distanceMiles: number;
+  /** Walking duration in seconds. */
+  durationSec: number;
+  /** True when computed via OSM street-grid pedestrian routing; false when math fallback. */
+  routed: boolean;
 }
 
 export type TrainStatus = 'STOPPED_AT' | 'INCOMING_AT' | 'IN_TRANSIT_TO';

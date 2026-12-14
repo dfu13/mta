@@ -1,12 +1,13 @@
 import { Star } from 'lucide-react';
-import type { ArrivalItem, Station } from '../types';
+import type { ArrivalItem, Station, WalkEstimate } from '../types';
 import { RouteBullet } from './RouteBullet';
 import { formatDistance, formatMinutesAway } from '../utils/transit';
 
 interface StationCardProps {
   station: Station;
   nextArrivals: ArrivalItem[];
-  distanceMiles: number | null;
+  walkEstimate?: WalkEstimate | null;
+  distanceMiles?: number | null;
   isFavorite: boolean;
   destinationLabels?: string[];
   nowMs: number;
@@ -17,6 +18,7 @@ interface StationCardProps {
 export function StationCard({
   station,
   nextArrivals,
+  walkEstimate,
   distanceMiles,
   isFavorite,
   destinationLabels,
@@ -26,6 +28,8 @@ export function StationCard({
 }: StationCardProps) {
   const nowSec = Math.floor(nowMs / 1000);
   const upcoming = nextArrivals.filter((a) => a.arrivalTime >= nowSec - 25).slice(0, 3);
+  const effMiles = walkEstimate ? walkEstimate.distanceMiles : distanceMiles ?? null;
+  const effWalkSec = walkEstimate?.durationSec;
 
   return (
     <div
@@ -52,10 +56,10 @@ export function StationCard({
           </div>
           <div className="station-card-meta">
             <span>{station.borough}</span>
-            {distanceMiles !== null && distanceMiles <= 40 && (
+            {effMiles !== null && effMiles <= 40 && (
               <>
                 <span>&middot;</span>
-                <span>{formatDistance(distanceMiles)}</span>
+                <span>{formatDistance(effMiles, effWalkSec)}</span>
               </>
             )}
           </div>

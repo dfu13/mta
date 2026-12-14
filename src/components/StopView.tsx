@@ -13,7 +13,7 @@ import {
   RefreshCw,
   Star,
 } from 'lucide-react';
-import type { ArrivalItem, SavedDestination, Station } from '../types';
+import type { ArrivalItem, SavedDestination, Station, WalkEstimate } from '../types';
 import { buildStationDepartures, type LiveClientSnapshot } from '../services/mtaClient';
 import {
   formatScheduleSummary,
@@ -35,11 +35,13 @@ import type { UserLocation } from './SubwayMap';
 interface StopViewProps {
   station: Station;
   allStationsById: Map<string, Station>;
+  transferWalkSec?: Record<string, number>;
   liveData: LiveClientSnapshot | null;
   isRefreshing: boolean;
   isFavorite: boolean;
   stationDestinations: SavedDestination[];
   routeToStation: DestinationRouteResult | null;
+  walkEstimate?: WalkEstimate | null;
   hasNycLocation: boolean;
   userLocation: UserLocation | null;
   nowMs: number;
@@ -68,11 +70,13 @@ function formatStatusLabel(item: ArrivalItem): string {
 export function StopView({
   station,
   allStationsById,
+  transferWalkSec,
   liveData,
   isRefreshing,
   isFavorite,
   stationDestinations,
   routeToStation,
+  walkEstimate,
   hasNycLocation,
   userLocation,
   nowMs,
@@ -117,11 +121,15 @@ export function StopView({
   const filteredRouteSuspended = routeFilter !== null && suspendedSet.has(routeFilter);
 
   const distanceText = useMemo(() => {
+    if (walkEstimate) {
+      if (walkEstimate.distanceMiles > 40) return null;
+      return formatDistance(walkEstimate.distanceMiles, walkEstimate.durationSec);
+    }
     if (!userLocation) return null;
     const mi = haversineMiles(userLocation.lat, userLocation.lon, station.lat, station.lon);
     if (mi > 40) return null;
     return formatDistance(mi);
-  }, [userLocation, station.lat, station.lon]);
+  }, [walkEstimate, userLocation, station.lat, station.lon]);
 
   const isPathStation = station.id.startsWith('PATH_');
 
@@ -558,7 +566,7 @@ export function StopView({
                 </div>
                 <span className="transfer-btn-right">
                   <span className="transfer-walk-meta">
-                    ~{getTransferWalkMinutes(station, tr)} min
+                    ~{getTransferWalkMinutes(station, tr, transferWalkSec)} min
                   </span>
                   <ChevronRight size={16} color="var(--ink-muted)" />
                 </span>
