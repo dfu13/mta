@@ -173,22 +173,18 @@ ROUTE_ORDER = [
 ROUTE_RANK = {r: i for i, r in enumerate(ROUTE_ORDER)}
 
 COMPLEX_NAME_OVERRIDES = {
-    frozenset(['127', '725', '902', 'A27', 'R16']): 'Times Sq-42 St / Port Authority',
-    frozenset(['132', 'D19', 'L02']): '14 St / 6 Av',
+    frozenset(['127', '725', '902', 'R16']): 'Times Sq-42 St',
+    frozenset(['D19', 'L02']): '14 St / 6 Av',
     frozenset(['A31', 'L01']): '14 St / 8 Av',
-    frozenset(['228', 'A36', 'E01', 'R25']): 'Chambers St / WTC / Park Pl',
+    frozenset(['228', 'A36', 'E01']): 'Chambers St / WTC / Park Pl',
     frozenset(['629', 'R11']): 'Lexington Av/59 St',
-    frozenset(['630', 'F11']): 'Lexington Av/53 St / 51 St',
     frozenset(['637', 'D21']): 'Broadway-Lafayette / Bleecker St',
     frozenset(['640', 'M21']): 'Brooklyn Bridge-City Hall / Chambers St',
     frozenset(['710', 'G14']): 'Jackson Hts-Roosevelt Av / 74 St',
     frozenset(['719', 'F09', 'G22']): 'Court Sq',
-    frozenset(['724', 'D16']): '42 St-Bryant Pk / 5 Av',
     frozenset(['112', 'A09']): '168 St-Washington Hts',
-    frozenset(['232', '423', 'R28']): 'Borough Hall / Court St',
+    frozenset(['232', '423']): 'Borough Hall',
     frozenset(['239', 'S04']): 'Franklin Av / Botanic Garden',
-    frozenset(['G29', 'L10']): 'Metropolitan Av / Lorimer St',
-    frozenset(['B16', 'N04']): '62 St / New Utrecht Av',
 }
 
 # 1. Load routes
@@ -280,6 +276,7 @@ for tid, seq_list in trip_stops.items():
 # Keep out-of-system 4-block street walk Lex/63 St (B08) <-> Lex/59 St (629/R11) as linked stations
 SEPARATE_TRANSFER_STOPS = {'B08'}
 transfer_adj = collections.defaultdict(set)
+in_system_adj = collections.defaultdict(set)
 merge_adj = collections.defaultdict(set)
 with open(f'{GTFS_DIR}/transfers.txt') as f:
     for r in csv.DictReader(f):
@@ -289,9 +286,15 @@ with open(f'{GTFS_DIR}/transfers.txt') as f:
             transfer_adj[b].add(a)
             if a in SEPARATE_TRANSFER_STOPS or b in SEPARATE_TRANSFER_STOPS:
                 continue
+            in_system_adj[a].add(b)
+            in_system_adj[b].add(a)
             dist = haversine_m(parents[a]['lat'], parents[a]['lon'], parents[b]['lat'], parents[b]['lon'])
             same_name = parents[a]['name'].lower().strip() == parents[b]['name'].lower().strip()
-            if same_name or dist <= 340:
+            # Merge same-name hubs (<= 310m) or same-intersection transfers (<= 150m);
+            # keep longer underground-tunnel pairs (Port Authority <-> Times Sq, 14 St 7 Av <-> 14 St / 6 Av,
+            # Bryant Pk <-> 5 Av, 51 St <-> Lex/53 St, Borough Hall <-> Court St, etc.) as separate
+            # clickable stations connected by one unified grey station area!
+            if (same_name and dist <= 310) or dist <= 150:
                 merge_adj[a].add(b)
                 merge_adj[b].add(a)
 
@@ -425,6 +428,7 @@ for comp in groups:
         'northLabel': ' / '.join(top_n) if top_n else 'Northbound / Uptown',
         'southLabel': ' / '.join(top_s) if top_s else 'Southbound / Downtown',
         'transfers': [],
+        'inSystemTransfers': [],
         'platforms': platforms,
     })
 
@@ -432,12 +436,18 @@ station_by_id = {s['id']: s for s in stations}
 
 for s in stations:
     linked = set()
+    in_sys = set()
     for pid in s['stopIds']:
         for nb in transfer_adj[pid]:
             nb_st = stop_to_station.get(nb)
             if nb_st and nb_st != s['id'] and nb_st in station_by_id:
                 linked.add(nb_st)
+        for nb in in_system_adj[pid]:
+            nb_st = stop_to_station.get(nb)
+            if nb_st and nb_st != s['id'] and nb_st in station_by_id:
+                in_sys.add(nb_st)
     s['transfers'] = sorted(linked)
+    s['inSystemTransfers'] = sorted(in_sys)
 
 # 6. Load needed shapes from shapes.txt
 needed_shapes = set()
@@ -684,7 +694,7 @@ if os.path.exists(f'{PATH_GTFS_DIR}/stops.txt') and os.path.exists(f'{PATH_GTFS_
         '26734': ('PATH_WTC', 'World Trade Center (PATH)', 'Manhattan', ['138', '228', '229'], ['PATH_RED', 'PATH_GRN'], 'p_4496'),
         '26726': ('PATH_CHR', 'Christopher St (PATH)', 'Manhattan', ['133'], ['PATH_BLU', 'PATH_YEL'], 'p_4498'),
         '26725': ('PATH_09S', '9th St (PATH)', 'Manhattan', ['A32'], ['PATH_BLU', 'PATH_YEL'], 'p_4498'),
-        '26722': ('PATH_14S', '14th St (PATH)', 'Manhattan', ['132'], ['PATH_BLU', 'PATH_YEL'], 'p_4498'),
+        '26722': ('PATH_14S', '14th St (PATH)', 'Manhattan', ['D19'], ['PATH_BLU', 'PATH_YEL'], 'p_4498'),
         '26723': ('PATH_23S', '23rd St (PATH)', 'Manhattan', ['D18'], ['PATH_BLU', 'PATH_YEL'], 'p_4498'),
         '26724': ('PATH_33S', '33rd St (PATH)', 'Manhattan', ['D17', '128'], ['PATH_BLU', 'PATH_YEL'], 'p_4498'),
     }
@@ -717,6 +727,7 @@ if os.path.exists(f'{PATH_GTFS_DIR}/stops.txt') and os.path.exists(f'{PATH_GTFS_
                     'northLabel': 'To New York',
                     'southLabel': 'To New Jersey',
                     'transfers': transfers,
+                    'inSystemTransfers': [],
                     'platforms': [{'lat': lat, 'lon': lon}],
                 }
                 stations.append(st_obj)
@@ -957,6 +968,7 @@ def load_subway_entrances(stations_list, stop_to_st, st_by_id):
             raw_rows = []
 
     entrances_by_station = collections.defaultdict(list)
+    entrances_by_parent = collections.defaultdict(list)
     all_entrances = []
 
     def classify_entrance(etype, entry_ok, exit_ok):
@@ -1003,6 +1015,19 @@ def load_subway_entrances(stations_list, stop_to_st, st_by_id):
             r.get('entry_allowed'),
             r.get('exit_allowed'),
         )
+        # Track raw entrance -> parent stop mapping for tight platform footprint fitting
+        if gtfs_id and gtfs_id in parents:
+            entrances_by_parent[gtfs_id].append((round(lon, 6), round(lat, 6)))
+        else:
+            # Attach to closest parent stop in this station
+            st_pids = st_by_id[st_id].get('stopIds', [])
+            if st_pids:
+                closest_pid = min(
+                    st_pids,
+                    key=lambda p: haversine_m(lat, lon, parents[p]['lat'], parents[p]['lon']) if p in parents else 1e9,
+                )
+                entrances_by_parent[closest_pid].append((round(lon, 6), round(lat, 6)))
+
         # Deduplicate points within 5m of an existing entrance at the same station
         # Prefer ADA Elevator (1) > Entry (0) > Exit Only (2)
         priority = {1: 3, 0: 2, 2: 1}
@@ -1040,18 +1065,26 @@ def load_subway_entrances(stations_list, stop_to_st, st_by_id):
                             continue
                         rec = [round(lon, 6), round(lat, 6), code, 0, 'PATH Entrance']
                         entrances_by_station[code].append(rec)
+                        entrances_by_parent[code].append((round(lon, 6), round(lat, 6)))
                         all_entrances.append(rec)
 
-    return all_entrances, entrances_by_station
+    return all_entrances, entrances_by_station, entrances_by_parent
 
-subway_entrances, entrances_by_station = load_subway_entrances(stations, stop_to_station, station_by_id)
+subway_entrances, entrances_by_station, entrances_by_parent = load_subway_entrances(
+    stations, stop_to_station, station_by_id
+)
 
 with open(ENTRANCES_OUT_PATH, 'w') as f:
     json.dump({'entrances': subway_entrances}, f, separators=(',', ':'))
 print(f"Generated {ENTRANCES_OUT_PATH}: {os.path.getsize(ENTRANCES_OUT_PATH)/1024.0:.1f} KB ({len(subway_entrances)} entrances)")
 
-# 13. Build sleek street-aligned rounded grey station area footprint polygons
-def build_station_area_polygons(stations_list, segs_map, ent_by_st):
+# 13. Build high-resolution multi-wing grey station area footprints (Shapely union),
+#     connecting underground in-system transfer complexes (e.g., Port Authority <-> Times Sq,
+#     14 St 7 Av <-> 14 St / 6 Av, Bryant Pk <-> 5 Av, 51 St <-> Lex/53 St) into one unified shape!
+def build_station_area_polygons(stations_list, st_by_id, segs_map, ent_by_parent):
+    from shapely.geometry import LineString, Point, Polygon
+    from shapely.ops import unary_union
+
     # Precompute track tangent angle per parent stop from curved_segments
     stop_angles = collections.defaultdict(list)
     for key, pts in segs_map.items():
@@ -1069,13 +1102,52 @@ def build_station_area_polygons(stations_list, segs_map, ent_by_st):
         if dx1 * dx1 + dy1 * dy1 > 1e-14:
             stop_angles[v].append(math.atan2(dy1, dx1))
 
+    # Group stations into connected underground components via inSystemTransfers
+    comp_visited = set()
+    station_components = []
+    for st in stations_list:
+        sid = st['id']
+        if sid in comp_visited:
+            continue
+        comp = []
+        q = [sid]
+        comp_visited.add(sid)
+        while q:
+            cur = q.pop()
+            comp.append(cur)
+            for nb in st_by_id[cur].get('inSystemTransfers', []):
+                if nb in st_by_id and nb not in comp_visited:
+                    comp_visited.add(nb)
+                    q.append(nb)
+        comp.sort()
+        station_components.append(comp)
+
+    def make_oriented_rect(cx, cy, angle, umin, umax, vmin, vmax):
+        ca, sa = math.cos(angle), math.sin(angle)
+        corners = [
+            (umax, vmax),
+            (umin, vmax),
+            (umin, vmin),
+            (umax, vmin),
+        ]
+        pts = [(cx + u * ca - v * sa, cy + u * sa + v * ca) for u, v in corners]
+        return Polygon(pts)
+
     area_features = []
     m_per_deg_lat = 111320.0
 
-    for st in stations_list:
-        plats = st.get('platforms') or [{'lat': st['lat'], 'lon': st['lon']}]
-        lat0 = st['lat']
-        lon0 = st['lon']
+    for comp_ids in station_components:
+        comp_stations = [st_by_id[sid] for sid in comp_ids]
+        all_pids = []
+        for st in comp_stations:
+            for pid in st.get('stopIds', []):
+                if pid in parents:
+                    all_pids.append(pid)
+        if not all_pids:
+            continue
+
+        lat0 = sum(parents[p]['lat'] for p in all_pids) / len(all_pids)
+        lon0 = sum(parents[p]['lon'] for p in all_pids) / len(all_pids)
         m_per_deg_lon = m_per_deg_lat * math.cos(math.radians(lat0))
 
         def to_m(lon, lat):
@@ -1084,102 +1156,132 @@ def build_station_area_polygons(stations_list, segs_map, ent_by_st):
         def to_ll(x, y):
             return [round(lon0 + x / m_per_deg_lon, 6), round(lat0 + y / m_per_deg_lat, 6)]
 
-        plat_pts = [to_m(p['lon'], p['lat']) for p in plats]
-        # Gather entrances within 105m of any platform (keeps footprints tight to actual station area)
-        near_ent_pts = []
-        for ent in ent_by_st.get(st['id'], []):
-            ex, ey = to_m(ent[0], ent[1])
-            if min(math.hypot(ex - px, ey - py) for px, py in plat_pts) <= 105.0:
-                near_ent_pts.append((ex, ey))
+        shapes = []
+        pid_xy = {}
 
-        fit_pts = plat_pts + near_ent_pts
-        is_complex = len(plats) >= 2
+        # A. Build tight track-aligned platform bar + street-corner entrance stubs for each constituent stop
+        for pid in all_pids:
+            px, py = to_m(parents[pid]['lon'], parents[pid]['lat'])
+            pid_xy[pid] = (px, py)
 
-        # Determine clean orientation angle (radians in local meter plane)
-        angle = None
-        if len(plat_pts) >= 2:
-            # Align along the two farthest platforms (natural transfer corridor direction)
-            best_d2 = -1.0
-            best_pair = (plat_pts[0], plat_pts[1])
-            for i in range(len(plat_pts)):
-                for j in range(i + 1, len(plat_pts)):
-                    d2 = (plat_pts[j][0] - plat_pts[i][0]) ** 2 + (plat_pts[j][1] - plat_pts[i][1]) ** 2
-                    if d2 > best_d2:
-                        best_d2 = d2
-                        best_pair = (plat_pts[i], plat_pts[j])
-            if best_d2 > 25.0:
-                angle = math.atan2(best_pair[1][1] - best_pair[0][1], best_pair[1][0] - best_pair[0][0])
-
-        if angle is None:
-            # Single-platform station: align with local track tangent
-            angs = []
-            for pid in st.get('stopIds', []):
-                angs.extend(stop_angles.get(pid, []))
+            # Determine platform track angle
+            angs = stop_angles.get(pid, [])
+            angle = None
             if angs:
-                # Double-angle circular mean (handles opposite directions cleanly)
                 sx = sum(math.cos(2.0 * a) for a in angs)
                 sy = sum(math.sin(2.0 * a) for a in angs)
                 if sx * sx + sy * sy > 1e-9:
                     angle = 0.5 * math.atan2(sy, sx)
+            if angle is None:
+                angle = math.radians(61.0)  # Manhattan avenue grid fallback
 
-        if angle is None:
-            # Default to Manhattan grid axis (~61 deg from East = ~29 deg east of North)
-            angle = math.radians(61.0)
+            ca, sa = math.cos(angle), math.sin(angle)
+            raw_ents = ent_by_parent.get(pid, [])
+            ent_local = []
+            for elon, elat in raw_ents:
+                ex, ey = to_m(elon, elat)
+                if math.hypot(ex - px, ey - py) <= 95.0:
+                    ent_local.append((ex, ey))
 
-        ca, sa = math.cos(angle), math.sin(angle)
-        us = [x * ca + y * sa for x, y in fit_pts]
-        vs = [-x * sa + y * ca for x, y in fit_pts]
+            us = [0.0]
+            for ex, ey in ent_local:
+                u = (ex - px) * ca + (ey - py) * sa
+                us.append(max(-82.0, min(82.0, u)))
 
-        pad_u = 20.0 if is_complex else 18.0
-        pad_v = 18.0 if is_complex else 13.0
-        umin, umax = min(us) - pad_u, max(us) + pad_u
-        vmin, vmax = min(vs) - pad_v, max(vs) + pad_v
+            umin = min(us) - 12.0
+            umax = max(us) + 12.0
+            min_len = 56.0
+            if umax - umin < min_len:
+                mid = 0.5 * (umin + umax)
+                umin, umax = mid - min_len / 2.0, mid + min_len / 2.0
 
-        min_len = 66.0 if not is_complex else 76.0
-        min_wid = 28.0 if not is_complex else 36.0
-        if umax - umin < min_len:
-            mid = 0.5 * (umin + umax)
-            umin, umax = mid - min_len / 2.0, mid + min_len / 2.0
-        if vmax - vmin < min_wid:
-            mid = 0.5 * (vmin + vmax)
-            vmin, vmax = mid - min_wid / 2.0, mid + min_wid / 2.0
+            half_w = 10.5  # 21m wide platform footprint hugging the avenue
+            shapes.append(make_oriented_rect(px, py, angle, umin, umax, -half_w, half_w))
 
-        # Rounded rectangle with clean corner radius
-        cr = min(10.0, (umax - umin) * 0.22, (vmax - vmin) * 0.35)
-        corners = [
-            (umax - cr, vmax - cr, 0.0, math.pi * 0.5),
-            (umin + cr, vmax - cr, math.pi * 0.5, math.pi),
-            (umin + cr, vmin + cr, math.pi, math.pi * 1.5),
-            (umax - cr, vmin + cr, math.pi * 1.5, math.pi * 2.0),
-        ]
-        ring = []
-        for cu, cv, a0, a1 in corners:
-            for step in range(3):
-                th = a0 + (a1 - a0) * (step / 2.0)
-                u = cu + cr * math.cos(th)
-                v = cv + cr * math.sin(th)
-                rx = u * ca - v * sa
-                ry = u * sa + v * ca
-                ring.append(to_ll(rx, ry))
-        ring.append(ring[0])
+            # Add tight entrance stubs extending cleanly to each real street-corner entrance
+            for ex, ey in ent_local:
+                u = (ex - px) * ca + (ey - py) * sa
+                u_clamped = max(umin + 4.0, min(umax - 4.0, u))
+                proj_x = px + u_clamped * ca
+                proj_y = py + u_clamped * sa
+                if math.hypot(ex - proj_x, ey - proj_y) > 2.0:
+                    shapes.append(LineString([(proj_x, proj_y), (ex, ey)]).buffer(5.2, cap_style='round'))
+                shapes.append(Point(ex, ey).buffer(6.5, resolution=4))
 
+        # B. Connect multiple platforms / connected stations via sleek 15m-wide underground corridors (MST)
+        if len(all_pids) >= 2:
+            used = {0}
+            while len(used) < len(all_pids):
+                best = None
+                for i in used:
+                    xi, yi = pid_xy[all_pids[i]]
+                    for j in range(len(all_pids)):
+                        if j in used:
+                            continue
+                        xj, yj = pid_xy[all_pids[j]]
+                        d = math.hypot(xj - xi, yj - yi)
+                        if best is None or d < best[0]:
+                            best = (d, i, j)
+                if best:
+                    _, i, j = best
+                    used.add(j)
+                    p1 = pid_xy[all_pids[i]]
+                    p2 = pid_xy[all_pids[j]]
+                    if math.hypot(p2[0] - p1[0], p2[1] - p1[1]) > 1.0:
+                        shapes.append(LineString([p1, p2]).buffer(8.0, cap_style='round'))
+
+        # C. Exact geometric union + subtle architectural corner filleting + simplification
+        merged = unary_union(shapes)
+        merged = merged.buffer(3.5, join_style='round', resolution=4).buffer(-3.5, join_style='round', resolution=4)
+        merged = merged.simplify(1.1, preserve_topology=True)
+
+        polys = list(merged.geoms) if merged.geom_type == 'MultiPolygon' else ([merged] if merged.geom_type == 'Polygon' else [])
+        if not polys:
+            continue
+
+        def ring_to_ll(ring_coords):
+            pts = [to_ll(x, y) for x, y in ring_coords]
+            if pts and pts[0] != pts[-1]:
+                pts.append(pts[0])
+            return pts
+
+        if len(polys) == 1:
+            p = polys[0]
+            coords = [ring_to_ll(p.exterior.coords)] + [
+                ring_to_ll(r.coords) for r in p.interiors if Polygon(r).area >= 120.0
+            ]
+            geom_out = {'type': 'Polygon', 'coordinates': coords}
+        else:
+            multi_coords = []
+            for p in polys:
+                if p.area < 40.0:
+                    continue
+                multi_coords.append(
+                    [ring_to_ll(p.exterior.coords)]
+                    + [ring_to_ll(r.coords) for r in p.interiors if Polygon(r).area >= 120.0]
+                )
+            if not multi_coords:
+                continue
+            geom_out = {'type': 'MultiPolygon', 'coordinates': multi_coords}
+
+        is_complex = 1 if (len(comp_stations) >= 2 or len(all_pids) >= 2) else 0
         area_features.append({
             'type': 'Feature',
             'properties': {
-                'stationId': st['id'],
-                'name': st['name'],
-                'isComplex': 1 if is_complex else 0,
-                'isPath': 1 if st['id'].startswith('PATH_') else 0,
+                'stationId': comp_ids[0],
+                'stationIds': comp_ids,
+                'name': ' / '.join(st['name'] for st in comp_stations[:2]),
+                'isComplex': is_complex,
+                'isPath': 1 if all(sid.startswith('PATH_') for sid in comp_ids) else 0,
             },
-            'geometry': {
-                'type': 'Polygon',
-                'coordinates': [ring],
-            },
+            'geometry': geom_out,
         })
 
     return area_features
 
-station_area_features = build_station_area_polygons(stations, curved_segments, entrances_by_station)
+station_area_features = build_station_area_polygons(
+    stations, station_by_id, curved_segments, entrances_by_parent
+)
 
 out = {
     'routes': routes,

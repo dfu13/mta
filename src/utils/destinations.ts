@@ -291,18 +291,24 @@ function lookupPrecomputedTransferSec(
   return transferWalkSec[key];
 }
 
-/** Minimum transfer time (seconds) between two stations, using precomputed street-grid walk + gates. */
+/** Minimum transfer time (seconds) between two stations, using precomputed street-grid walk + gates (or underground passage). */
 export function getTransferSeconds(
   from: Station | undefined,
   to: Station | undefined,
   transferWalkSec?: Record<string, number>
 ): number {
   if (!from || !to || from.id === to.id) return MIN_IN_STATION_TRANSFER_SEC;
+  const isFreeUnderground = Boolean(from.inSystemTransfers?.includes(to.id));
   const precomputed = lookupPrecomputedTransferSec(from.id, to.id, transferWalkSec);
   const walkSec =
     precomputed !== undefined
       ? precomputed
       : minPlatformDistanceMiles(from, to) * FALLBACK_GRID_MULTIPLIER * WALK_MINUTES_PER_MILE * 60;
+  if (isFreeUnderground) {
+    // Free underground passageway (no exiting/re-entering faregates)
+    const rounded = Math.round((walkSec + 60) / 60) * 60;
+    return Math.max(MIN_IN_STATION_TRANSFER_SEC, rounded);
+  }
   const rounded = Math.round((walkSec + OUT_OF_SYSTEM_GATE_BUFFER_SEC) / 60) * 60;
   return Math.max(MIN_OUT_OF_SYSTEM_TRANSFER_SEC, rounded);
 }

@@ -23,6 +23,7 @@ export interface Station {
   northLabel: string;
   southLabel: string;
   transfers: string[];
+  inSystemTransfers?: string[];
   platforms: StationPlatform[];
 }
 
@@ -66,14 +67,20 @@ export interface StationAreaFeature {
   type: 'Feature';
   properties: {
     stationId: string;
+    stationIds?: string[];
     name: string;
     isComplex: number;
     isPath: number;
   };
-  geometry: {
-    type: 'Polygon';
-    coordinates: [number, number][][];
-  };
+  geometry:
+    | {
+        type: 'Polygon';
+        coordinates: [number, number][][];
+      }
+    | {
+        type: 'MultiPolygon';
+        coordinates: [number, number][][][];
+      };
 }
 
 /** Compact entrance tuple: [lon, lat, stationId, kind (0=entry, 1=ADA elevator/ramp, 2=exit-only), label] */

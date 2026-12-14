@@ -93,15 +93,21 @@ function buildStationAreasGeoJson(
   return {
     type: 'FeatureCollection' as const,
     features: feats.map((f) => {
-      const st = stationMap.get(f.properties.stationId);
+      const ids =
+        f.properties.stationIds && f.properties.stationIds.length > 0
+          ? f.properties.stationIds
+          : [f.properties.stationId];
       const matches =
         !activeLineFilter ||
-        Boolean(st?.routes.some((r) => routeMatchesFilter(r, activeLineFilter)));
+        ids.some((id) =>
+          Boolean(stationMap.get(id)?.routes.some((r) => routeMatchesFilter(r, activeLineFilter)))
+        );
+      const isSelected = Boolean(selectedStationId && ids.includes(selectedStationId));
       return {
         ...f,
         properties: {
           ...f.properties,
-          isSelected: selectedStationId === f.properties.stationId ? 1 : 0,
+          isSelected: isSelected ? 1 : 0,
           matchesFilter: matches ? 1 : 0,
         },
       };
@@ -277,7 +283,7 @@ export function SubwayMap({
         data: { type: 'FeatureCollection', features: [] },
       });
 
-      // 1. Grey station-area footprints (replaces internal transfer lines, Google-Maps style in grey)
+      // 1. High-resolution grey station-area footprints (visual only, non-clickable)
       map.addLayer({
         id: 'station-areas-fill',
         type: 'fill',
@@ -291,9 +297,9 @@ export function SubwayMap({
             10.5,
             ['case', ['==', ['get', 'matchesFilter'], 0], 0.03, ['==', ['get', 'isComplex'], 1], 0.16, 0],
             12.8,
-            ['case', ['==', ['get', 'matchesFilter'], 0], 0.04, ['==', ['get', 'isComplex'], 1], 0.22, 0.06],
+            ['case', ['==', ['get', 'matchesFilter'], 0], 0.04, ['==', ['get', 'isComplex'], 1], 0.22, 0.08],
             14.2,
-            ['case', ['==', ['get', 'matchesFilter'], 0], 0.05, ['==', ['get', 'isComplex'], 1], 0.24, 0.17],
+            ['case', ['==', ['get', 'matchesFilter'], 0], 0.05, ['==', ['get', 'isComplex'], 1], 0.24, 0.18],
             16,
             ['case', ['==', ['get', 'matchesFilter'], 0], 0.06, ['==', ['get', 'isSelected'], 1], 0.26, 0.22],
           ],
@@ -306,7 +312,7 @@ export function SubwayMap({
         source: 'station-areas',
         paint: {
           'line-color': ['case', ['==', ['get', 'isSelected'], 1], '#0062CF', '#525A66'],
-          'line-width': ['case', ['==', ['get', 'isSelected'], 1], 1.8, 1.1],
+          'line-width': ['case', ['==', ['get', 'isSelected'], 1], 1.7, 1.05],
           'line-opacity': [
             'interpolate',
             ['linear'],
@@ -314,11 +320,11 @@ export function SubwayMap({
             10.5,
             ['case', ['==', ['get', 'matchesFilter'], 0], 0.05, ['==', ['get', 'isComplex'], 1], 0.36, 0],
             12.8,
-            ['case', ['==', ['get', 'matchesFilter'], 0], 0.08, ['==', ['get', 'isComplex'], 1], 0.48, 0.14],
+            ['case', ['==', ['get', 'matchesFilter'], 0], 0.08, ['==', ['get', 'isComplex'], 1], 0.48, 0.18],
             14.2,
             ['case', ['==', ['get', 'matchesFilter'], 0], 0.1, 0.48],
             16,
-            ['case', ['==', ['get', 'matchesFilter'], 0], 0.12, ['==', ['get', 'isSelected'], 1], 0.85, 0.56],
+            ['case', ['==', ['get', 'matchesFilter'], 0], 0.12, ['==', ['get', 'isSelected'], 1], 0.82, 0.56],
           ],
         },
       });
@@ -403,7 +409,7 @@ export function SubwayMap({
         },
       });
 
-      // 4. Official street-level subway entrance markers (fade in cleanly at street zoom >= 13.8)
+      // 4. Subtle semi-transparent street-level subway entrance markers (visual only, fade in >= 13.8)
       map.addLayer({
         id: 'subway-entrances',
         type: 'symbol',
@@ -411,7 +417,7 @@ export function SubwayMap({
         minzoom: 13.8,
         layout: {
           'icon-image': ['get', 'sprite'],
-          'icon-size': ['interpolate', ['linear'], ['zoom'], 14, 0.62, 15.5, 0.84, 17, 1.0],
+          'icon-size': ['interpolate', ['linear'], ['zoom'], 14, 0.58, 15.5, 0.78, 17, 0.94],
           'icon-allow-overlap': true,
           'icon-ignore-placement': true,
         },
@@ -422,8 +428,8 @@ export function SubwayMap({
             ['zoom'],
             13.8,
             0,
-            14.4,
-            ['case', ['==', ['get', 'matchesFilter'], 1], 0.95, 0.2],
+            14.5,
+            ['case', ['==', ['get', 'matchesFilter'], 1], 0.52, 0.12],
           ],
         },
       });
@@ -567,7 +573,7 @@ export function SubwayMap({
 
       const STATION_LOGO_LAYERS = ['path-station-logos', 'mta-station-logos'];
 
-      // Unified hover handler with same priority as click: station logos > entrances > live trains
+      // Hover handler: station logos > live trains > subtle non-clickable entrance tooltip
       map.on('mousemove', (e) => {
         const stationHits = map.queryRenderedFeatures(e.point, {
           layers: STATION_LOGO_LAYERS,
@@ -589,29 +595,6 @@ export function SubwayMap({
                 `<div style="font-family:'Plus Jakarta Sans',sans-serif;padding:2px 4px;">
                   <div style="font-weight:700;font-size:12.5px;color:#111318;">${escapeHtml(name)}</div>
                   <div style="font-size:11px;color:#5a616e;margin-top:2px;">Lines: ${escapeHtml(routesStr)}</div>
-                </div>`
-              )
-              .addTo(map);
-          }
-          return;
-        }
-
-        const entranceHits = map.queryRenderedFeatures(e.point, {
-          layers: ['subway-entrances'],
-        });
-        if (entranceHits.length > 0) {
-          map.getCanvas().style.cursor = 'pointer';
-          const feat = entranceHits[0];
-          if (feat.geometry.type === 'Point') {
-            const coords = feat.geometry.coordinates as [number, number];
-            const label = String(feat.properties?.label || 'Subway Entrance');
-            const stName = String(feat.properties?.stationName || '');
-            hoverPopup
-              .setLngLat(coords)
-              .setHTML(
-                `<div style="font-family:'Plus Jakarta Sans',sans-serif;padding:2px 4px;">
-                  <div style="font-weight:700;font-size:12px;color:#111318;">${escapeHtml(label)}</div>
-                  ${stName ? `<div style="font-size:11px;color:#5a616e;margin-top:2px;">${escapeHtml(stName)}</div>` : ''}
                 </div>`
               )
               .addTo(map);
@@ -646,12 +629,26 @@ export function SubwayMap({
           return;
         }
 
-        const areaHits = map.queryRenderedFeatures(e.point, {
-          layers: ['station-areas-fill'],
+        const entranceHits = map.queryRenderedFeatures(e.point, {
+          layers: ['subway-entrances'],
         });
-        if (areaHits.length > 0) {
-          map.getCanvas().style.cursor = 'pointer';
-          hoverPopup.remove();
+        if (entranceHits.length > 0) {
+          map.getCanvas().style.cursor = '';
+          const feat = entranceHits[0];
+          if (feat.geometry.type === 'Point') {
+            const coords = feat.geometry.coordinates as [number, number];
+            const label = String(feat.properties?.label || 'Subway Entrance');
+            const stName = String(feat.properties?.stationName || '');
+            hoverPopup
+              .setLngLat(coords)
+              .setHTML(
+                `<div style="font-family:'Plus Jakarta Sans',sans-serif;padding:2px 4px;">
+                  <div style="font-weight:700;font-size:12px;color:#111318;">${escapeHtml(label)}</div>
+                  ${stName ? `<div style="font-size:11px;color:#5a616e;margin-top:2px;">${escapeHtml(stName)}</div>` : ''}
+                </div>`
+              )
+              .addTo(map);
+          }
           return;
         }
 
@@ -664,26 +661,14 @@ export function SubwayMap({
         hoverPopup.remove();
       });
 
-      // Click handler: Station logos FIRST (takes priority over trains underneath!),
-      // then subway entrances, then live trains, then grey station area footprints.
+      // Click handler: ONLY MTA/PATH station logos (priority 1, takes precedence over trains underneath)
+      // and live trains (priority 2) are clickable. Grey station areas and entrances are purely visual.
       map.on('click', (e) => {
         const stationHits = map.queryRenderedFeatures(e.point, {
           layers: STATION_LOGO_LAYERS,
         });
         if (stationHits.length > 0) {
           const stationId = String(stationHits[0].properties?.id || '');
-          if (stationId) {
-            onSelectTrainRef.current(null);
-            onSelectStationRef.current(stationId);
-            return;
-          }
-        }
-
-        const entranceHits = map.queryRenderedFeatures(e.point, {
-          layers: ['subway-entrances'],
-        });
-        if (entranceHits.length > 0) {
-          const stationId = String(entranceHits[0].properties?.stationId || '');
           if (stationId) {
             onSelectTrainRef.current(null);
             onSelectStationRef.current(stationId);
@@ -699,18 +684,6 @@ export function SubwayMap({
           const matched = trainsRef.current.find((t) => t.tripId === tripId);
           if (matched) {
             onSelectTrainRef.current(matched);
-            return;
-          }
-        }
-
-        const areaHits = map.queryRenderedFeatures(e.point, {
-          layers: ['station-areas-fill'],
-        });
-        if (areaHits.length > 0) {
-          const stationId = String(areaHits[0].properties?.stationId || '');
-          if (stationId) {
-            onSelectTrainRef.current(null);
-            onSelectStationRef.current(stationId);
             return;
           }
         }

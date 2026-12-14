@@ -161,13 +161,18 @@ export function StopView({
     [data?.southbound, routeFilter, nowMs]
   );
 
-  const transferStations = useMemo(
-    () =>
-      station.transfers
-        .map((tid) => allStationsById.get(tid))
-        .filter((s): s is Station => Boolean(s)),
-    [station.transfers, allStationsById]
-  );
+  const { inSystemTransferStations, outOfSystemTransferStations } = useMemo(() => {
+    const inSysSet = new Set(station.inSystemTransfers ?? []);
+    const inSys: Station[] = [];
+    const outSys: Station[] = [];
+    for (const tid of station.transfers) {
+      const s = allStationsById.get(tid);
+      if (!s) continue;
+      if (inSysSet.has(tid)) inSys.push(s);
+      else outSys.push(s);
+    }
+    return { inSystemTransferStations: inSys, outOfSystemTransferStations: outSys };
+  }, [station.transfers, station.inSystemTransfers, allStationsById]);
 
   const updatedSecAgo = data
     ? Math.max(0, Math.floor((nowMs - data.updatedAt) / 1000))
@@ -544,10 +549,41 @@ export function StopView({
           </div>
         </section>
 
-        {transferStations.length > 0 && (
+        {inSystemTransferStations.length > 0 && (
+          <div className="transfers-box">
+            <h3 className="section-label">Free Underground Transfers</h3>
+            {inSystemTransferStations.map((tr) => (
+              <button
+                key={tr.id}
+                type="button"
+                className="transfer-btn"
+                onClick={() => onSelectStation(tr.id)}
+              >
+                <div>
+                  <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--ink-primary)' }}>
+                    {tr.name}
+                  </div>
+                  <div className="station-card-bullets" style={{ marginTop: 5 }}>
+                    {tr.routes.map((r) => (
+                      <RouteBullet key={r} routeId={r} size="sm" />
+                    ))}
+                  </div>
+                </div>
+                <span className="transfer-btn-right">
+                  <span className="transfer-walk-meta">
+                    ~{getTransferWalkMinutes(station, tr, transferWalkSec)} min
+                  </span>
+                  <ChevronRight size={16} color="var(--ink-muted)" />
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
+
+        {outOfSystemTransferStations.length > 0 && (
           <div className="transfers-box">
             <h3 className="section-label">Nearby Out-of-System Transfers</h3>
-            {transferStations.map((tr) => (
+            {outOfSystemTransferStations.map((tr) => (
               <button
                 key={tr.id}
                 type="button"
