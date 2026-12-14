@@ -546,19 +546,35 @@ for (u, v) in sorted(pair_routes.keys()):
     if len(simp) >= 3:
         curved_segments[f'{u}|{v}'] = [[round(x, 5), round(y, 5)] for x, y in simp]
 
-# 8. Build ONE Unified Deduplicated Graph per Color Trunk (keyed by merged station complex IDs)!
-#    Same-color routes (e.g., B/D/F/M, A/C/E, N/Q/R/W, 1/2/3, 4/5/6) are MERGED into ONE single
-#    track line wherever they share a corridor (including express skipping local stops, and M/F
-#    sharing Broadway-Lafayette -> 2 Av -> Delancey St-Essex St across F15/M18!), splitting ONLY
-#    where lines truly diverge!
+# 8. Build ONE Unified Deduplicated Graph per Color Trunk!
+#    Merge parent stops inside the same complex ONLY when physically colocated (<= 80m, like
+#    F15/M18 at Delancey-Essex). Keep distant platforms inside a complex (like D24 Brighton vs
+#    R31 4th Ave at Atlantic Av-Barclays Ctr [184m], or A36 Chambers vs E01 WTC [198m]) as
+#    distinct track nodes so separate same-color tunnels (B vs D, Q vs N/R/W, A/C vs E) never
+#    overwrite each other!
+stop_to_track_node = {}
+for st in stations:
+    pids = [p for p in st.get('stopIds', []) if p in parents]
+    reps = []
+    for p in pids:
+        matched = None
+        for r in reps:
+            if haversine_m(parents[p]['lat'], parents[p]['lon'], parents[r]['lat'], parents[r]['lon']) <= 80.0:
+                matched = r
+                break
+        if matched:
+            stop_to_track_node[p] = matched
+        else:
+            reps.append(p)
+            stop_to_track_node[p] = p
 
 trunk_raw_edges = collections.defaultdict(dict)  # trunk -> {(su, sv): set(routes)}
 trunk_edge_poly = collections.defaultdict(dict)  # trunk -> {(su, sv): best_poly_oriented_su_to_sv}
 trunk_edge_votes = collections.defaultdict(int)  # (trunk, su, sv) -> max votes
 
 for (u, v), rcounter in pair_routes.items():
-    su = stop_to_station.get(u, u)
-    sv = stop_to_station.get(v, v)
+    su = stop_to_track_node.get(u, stop_to_station.get(u, u))
+    sv = stop_to_track_node.get(v, stop_to_station.get(v, v))
     if su == sv:
         continue
     sp = (su, sv) if su < sv else (sv, su)
@@ -1201,7 +1217,6 @@ def build_station_area_polygons(stations_list, st_by_id, segs_map, ent_by_parent
 
         shapes = []
         pid_xy = {}
-        pid_meta = {}
 
         # A. Build wider track-aligned platform bars + smooth entrance coverage for every stop
         for pid in all_pids:
@@ -1251,7 +1266,6 @@ def build_station_area_polygons(stations_list, st_by_id, segs_map, ent_by_parent
             vmin = min(min(vs) - 14.0, -15.5)
             vmax = max(max(vs) + 14.0, 15.5)
             shapes.append(make_oriented_rect(px, py, angle, umin, umax, vmin, vmax))
-            pid_meta[pid] = (px, py, ca, sa, umin, umax)
 
             # Smoothly enclose every entrance belonging to this stop with generous rounded coverage
             for ex, ey in ent_local:
@@ -1287,7 +1301,6 @@ def build_station_area_polygons(stations_list, st_by_id, segs_map, ent_by_parent
 
         # C. Geometric union + generous smooth closing/rounding + gentle lower-res simplification
         merged = unary_union(shapes)
-        # Morphological closing + net +6m border expansion creates clean, sweeping, rounded contours
         merged = merged.buffer(13.0, join_style='round', resolution=6).buffer(-7.0, join_style='round', resolution=6)
         merged = merged.simplify(3.0, preserve_topology=True)
 
@@ -1367,8 +1380,10 @@ size_kb = os.path.getsize(OUT_PATH) / 1024.0
 print(f"Generated {OUT_PATH}: {size_kb:.1f} KB")
 print(f"Stations: {len(stations)}, Station Areas: {len(station_area_features)}, Curved segments: {len(curved_segments)}")
 print(f"Unified trunk track features: {len(features)} (parallel offset runs: {parallel_run_count})")
-print("\nBDFM edges around West 4th / Bway-Laf / Grand / 2 Av / Delancey:")
-watch = {'A32', '637', 'D22', 'F14', 'F15', 'F16', '132'}
+print("\nBDFM edges around West 4th / Bway-Laf / Grand / DeKalb / Barclays:")
+watch = {'A32', '637', 'D21', 'D22', 'F14', 'F15', 'F16', '132', 'R30', 'D24', 'R31'}
 for (u, v), rts in sorted(trunk_clean_edges['BDFM'].items()):
     if u in watch or v in watch:
-        print(f"  {u} ({station_by_id[u]['name']}) <-> {v} ({station_by_id[v]['name']}) : {sorted(rts)}")
+        un = station_by_id.get(u, parents.get(u, {'name': u}))['name']
+        vn = station_by_id.get(v, parents.get(v, {'name': v}))['name']
+        print(f"  {u} ({un}) <-> {v} ({vn}) : {sorted(rts)}")
