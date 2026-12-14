@@ -33,6 +33,74 @@ interface SubwayMapProps {
 
 const NYC_CENTER: [number, number] = [-73.9845, 40.742];
 
+/**
+ * Screen-space sprite offsets (pre icon-size scaling) for PATH stations that are
+ * co-located with or very close to MTA stations, placing the PATH white triangle
+ * cleanly side-by-side on the PATH dotted-track side of the MTA white circle.
+ */
+const PATH_OVERLAP_OFFSETS: Record<string, [number, number]> = {
+  PATH_14S: [22, 12], // SE of 14 St / 6 Av (F/M) onto PATH dotted tracks
+  PATH_23S: [20, 11], // SE of 23 St (F/M) onto PATH dotted tracks
+  PATH_33S: [14, 8], // SE of 34 St-Herald Sq onto PATH dotted tracks
+  PATH_WTC: [-12, -5], // WNW of WTC Cortlandt onto PATH WTC terminal side
+};
+
+function interpolateStops(z: number, stops: ReadonlyArray<readonly [number, number]>): number {
+  if (z <= stops[0][0]) return stops[0][1];
+  for (let i = 1; i < stops.length; i++) {
+    const [z1, v1] = stops[i - 1];
+    const [z2, v2] = stops[i];
+    if (z <= z2) {
+      const t = (z - z1) / (z2 - z1);
+      return v1 + t * (v2 - v1);
+    }
+  }
+  return stops[stops.length - 1][1];
+}
+
+function getPathTriangleIconSize(zoom: number): number {
+  return interpolateStops(zoom, [
+    [10, 0.45],
+    [13, 0.68],
+    [16, 0.94],
+  ]);
+}
+
+function getTrainBulletRadiusPx(zoom: number): number {
+  const iconSize = interpolateStops(zoom, [
+    [10, 0.46],
+    [12.5, 0.66],
+    [15, 0.84],
+  ]);
+  // 64px canvas @ pixelRatio 2 -> circle radius (22 + 3.5 border) = 12.75 CSS px at icon-size 1
+  return 12.75 * iconSize;
+}
+
+function getMtaStationRadiusPx(zoom: number, isHub: boolean): number {
+  const r = isHub
+    ? interpolateStops(zoom, [
+        [10, 3.3],
+        [13, 5.4],
+        [16, 7.8],
+      ])
+    : interpolateStops(zoom, [
+        [10, 2.2],
+        [13, 4.0],
+        [16, 6.0],
+      ]);
+  const stroke = interpolateStops(zoom, [
+    [10, 1.2],
+    [13, 1.9],
+    [16, 2.3],
+  ]);
+  return r + stroke * 0.8;
+}
+
+function getPathStationRadiusPx(zoom: number): number {
+  // Triangle half-width 18.5 canvas px @ pixelRatio 2 = ~9.8 CSS px with stroke at icon-size 1
+  return 9.8 * getPathTriangleIconSize(zoom);
+}
+
 function buildStationPlatformsGeoJson(
   stations: Station[],
   favoriteIds: Set<string>,
@@ -51,6 +119,7 @@ function buildStationPlatformsGeoJson(
       isFav: number;
       isSelected: number;
       matchesFilter: number;
+      iconOffset: [number, number];
     };
     geometry: { type: 'Point'; coordinates: [number, number] };
   }> = [];
@@ -58,16 +127,18 @@ function buildStationPlatformsGeoJson(
   for (const st of stations) {
     const matches =
       !activeLineFilter || st.routes.some((r) => routeMatchesFilter(r, activeLineFilter));
+    const isPath = st.id.startsWith('PATH_');
     const props = {
       id: st.id,
       name: st.name,
       borough: st.borough,
       routesStr: st.routes.join(' '),
       isHub: st.routes.length >= 3 || st.platforms.length > 1 ? 1 : 0,
-      isPath: st.id.startsWith('PATH_') ? 1 : 0,
+      isPath: isPath ? 1 : 0,
       isFav: favoriteIds.has(st.id) ? 1 : 0,
       isSelected: selectedStationId === st.id ? 1 : 0,
       matchesFilter: matches ? 1 : 0,
+      iconOffset: isPath ? PATH_OVERLAP_OFFSETS[st.id] ?? [0, 0] : ([0, 0] as [number, number]),
     };
 
     const pts = st.platforms && st.platforms.length > 0 ? st.platforms : [{ lat: st.lat, lon: st.lon }];
@@ -116,37 +187,268 @@ function buildStationLabelsGeoJson(
   };
 }
 
+interface ScreenCircle {
+  x: number;
+  y: number;
+  r: number;
+}
+
 function buildTrainsGeoJson(
   trains: LiveTrain[],
   activeLineFilter: string | null,
   selectedTrainId: string | null,
   nowSec: number,
-  staticData?: StaticSubwayData | null
+  staticData?: StaticSubwayData | null,
+  map?: maplibregl.Map | null
 ) {
   const filtered = activeLineFilter
     ? trains.filter((t) => routeMatchesFilter(t.routeId, activeLineFilter))
     : trains;
 
+  if (!map || !staticData) {
+    return {
+      type: 'FeatureCollection' as const,
+      features: filtered.map((t) => {
+        const pose = interpolateTrainPose(t, nowSec, staticData);
+        const spriteKey = ROUTE_COLORS[t.routeId] ? `train-${t.routeId}` : 'train-S';
+        return {
+          type: 'Feature' as const,
+          properties: {
+            tripId: t.tripId,
+            routeId: t.routeId,
+            destination: t.destination,
+            status: t.status,
+            sprite: spriteKey,
+            bearing: pose.bearing,
+            isSelected: selectedTrainId === t.tripId ? 1 : 0,
+          },
+          geometry: {
+            type: 'Point' as const,
+            coordinates: pose.coords,
+          },
+        };
+      }),
+    };
+  }
+
+  const zoom = map.getZoom();
+  const mapBearing = map.getBearing();
+  const trainR = getTrainBulletRadiusPx(zoom);
+  const pathIconSize = getPathTriangleIconSize(zoom);
+  const pathR = getPathStationRadiusPx(zoom);
+  const hubR = getMtaStationRadiusPx(zoom, true);
+  const regularR = getMtaStationRadiusPx(zoom, false);
+  const stationGap = 2.8;
+  const trainGap = 2.0;
+  const trainClearDist = trainR * 2 + trainGap;
+
+  // Project all station platform markers (including offset PATH triangles) into screen space
+  const stationCircles: ScreenCircle[] = [];
+  for (const st of staticData.stations) {
+    const isPath = st.id.startsWith('PATH_');
+    const isHub = st.routes.length >= 3 || st.platforms.length > 1;
+    const r = isPath ? pathR : isHub ? hubR : regularR;
+    const off = isPath ? PATH_OVERLAP_OFFSETS[st.id] : undefined;
+    const pts = st.platforms && st.platforms.length > 0 ? st.platforms : [{ lat: st.lat, lon: st.lon }];
+    for (const p of pts) {
+      const proj = map.project([p.lon, p.lat]);
+      stationCircles.push({
+        x: proj.x + (off ? off[0] * pathIconSize : 0),
+        y: proj.y + (off ? off[1] * pathIconSize : 0),
+        r,
+      });
+    }
+  }
+
+  // Spatial bucket grid (cell size 48px) for O(1) neighbor lookups
+  const CELL = 48;
+  const stationGrid = new Map<string, ScreenCircle[]>();
+  const addToGrid = (grid: Map<string, ScreenCircle[]>, c: ScreenCircle) => {
+    const gx = Math.floor(c.x / CELL);
+    const gy = Math.floor(c.y / CELL);
+    const key = `${gx},${gy}`;
+    let arr = grid.get(key);
+    if (!arr) {
+      arr = [];
+      grid.set(key, arr);
+    }
+    arr.push(c);
+  };
+  for (const sc of stationCircles) addToGrid(stationGrid, sc);
+
+  const queryNearby = (grid: Map<string, ScreenCircle[]>, x: number, y: number): ScreenCircle[] => {
+    const gx = Math.floor(x / CELL);
+    const gy = Math.floor(y / CELL);
+    const out: ScreenCircle[] = [];
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        const arr = grid.get(`${gx + dx},${gy + dy}`);
+        if (arr) {
+          for (let i = 0; i < arr.length; i++) out.push(arr[i]);
+        }
+      }
+    }
+    return out;
+  };
+
+  // Deterministic ordering so trains at the same station never swap slots between ticks
+  const ordered = [...filtered].sort((a, b) => {
+    if (a.tripId === selectedTrainId) return -1;
+    if (b.tripId === selectedTrainId) return 1;
+    return a.tripId < b.tripId ? -1 : a.tripId > b.tripId ? 1 : 0;
+  });
+
+  const placedTrainGrid = new Map<string, ScreenCircle[]>();
+
+  const evalOverlap = (cx: number, cy: number): { stationPen: number; trainPen: number } => {
+    let stationPen = 0;
+    for (const sc of queryNearby(stationGrid, cx, cy)) {
+      const minD = trainR + sc.r + stationGap;
+      const d = Math.hypot(cx - sc.x, cy - sc.y);
+      if (d < minD) stationPen += minD - d;
+    }
+    let trainPen = 0;
+    for (const tc of queryNearby(placedTrainGrid, cx, cy)) {
+      const d = Math.hypot(cx - tc.x, cy - tc.y);
+      if (d < trainClearDist) trainPen += trainClearDist - d;
+    }
+    return { stationPen, trainPen };
+  };
+
+  const features = ordered.map((t) => {
+    const pose = interpolateTrainPose(t, nowSec, staticData);
+    const spriteKey = ROUTE_COLORS[t.routeId] ? `train-${t.routeId}` : 'train-S';
+    const rawPt = map.project(pose.coords);
+    let finalX = rawPt.x;
+    let finalY = rawPt.y;
+
+    const baseOverlap = evalOverlap(rawPt.x, rawPt.y);
+
+    if (baseOverlap.stationPen > 0.2 || baseOverlap.trainPen > 0.2) {
+      // Travel-aligned unit vectors in screen pixels (+fx/+fy = forward, +rx/+ry = right-hand side)
+      const rad = ((pose.bearing - mapBearing) * Math.PI) / 180;
+      const fx = Math.sin(rad);
+      const fy = -Math.cos(rad);
+      const rx = Math.cos(rad);
+      const ry = Math.sin(rad);
+
+      // Find closest overlapping station to compute smooth semicircular side-by-side clearance
+      let nearestSt: ScreenCircle | null = null;
+      let nearestStDist = Number.POSITIVE_INFINITY;
+      for (const sc of queryNearby(stationGrid, rawPt.x, rawPt.y)) {
+        const minD = trainR + sc.r + stationGap;
+        const d = Math.hypot(rawPt.x - sc.x, rawPt.y - sc.y);
+        if (d < minD && d < nearestStDist) {
+          nearestStDist = d;
+          nearestSt = sc;
+        }
+      }
+
+      const fullSide = nearestSt ? trainR + nearestSt.r + stationGap + 0.5 : trainClearDist * 0.72;
+      let smoothSide = fullSide;
+      if (nearestSt && t.status !== 'STOPPED_AT') {
+        const along = (rawPt.x - nearestSt.x) * fx + (rawPt.y - nearestSt.y) * fy;
+        const clearR = trainR + nearestSt.r + stationGap + 0.5;
+        if (Math.abs(along) < clearR) {
+          smoothSide = Math.sqrt(clearR * clearR - along * along);
+        }
+      }
+
+      const step = trainClearDist;
+      const candidates: Array<[number, number]> = [];
+      const pushLocal = (side: number, fwd: number) => {
+        candidates.push([rawPt.x + rx * side + fx * fwd, rawPt.y + ry * side + fy * fwd]);
+      };
+
+      if (nearestSt) {
+        // 1. Right-hand side of travel (smooth arc around station dot), then left-hand side
+        pushLocal(smoothSide, 0);
+        pushLocal(-smoothSide, 0);
+        // 2. Full side-by-side right/left (needed if smoothSide grazed an adjacent station)
+        if (Math.abs(fullSide - smoothSide) > 1.5) {
+          pushLocal(fullSide, 0);
+          pushLocal(-fullSide, 0);
+        }
+        // 3. Staggered along platform for multiple trains at the same hub
+        pushLocal(fullSide, step * 0.85);
+        pushLocal(fullSide, -step * 0.85);
+        pushLocal(-fullSide, step * 0.85);
+        pushLocal(-fullSide, -step * 0.85);
+        // 4. Second lane side-by-side if hub has 3+ trains simultaneously
+        pushLocal(fullSide + step, 0);
+        pushLocal(-(fullSide + step), 0);
+        pushLocal(fullSide + step, step * 0.85);
+        pushLocal(fullSide + step, -step * 0.85);
+        pushLocal(-(fullSide + step), step * 0.85);
+        pushLocal(-(fullSide + step), -step * 0.85);
+      } else {
+        // Mid-block train-train overlap: step gently side-by-side perpendicular to track
+        const halfSide = trainClearDist * 0.58;
+        pushLocal(halfSide, 0);
+        pushLocal(-halfSide, 0);
+        pushLocal(trainClearDist, 0);
+        pushLocal(-trainClearDist, 0);
+        pushLocal(halfSide, step * 0.8);
+        pushLocal(-halfSide, -step * 0.8);
+      }
+
+      let bestX = rawPt.x;
+      let bestY = rawPt.y;
+      let bestScore = baseOverlap.stationPen * 4 + baseOverlap.trainPen;
+
+      for (const [cx, cy] of candidates) {
+        const ov = evalOverlap(cx, cy);
+        if (ov.stationPen <= 0.1 && ov.trainPen <= 0.1) {
+          bestX = cx;
+          bestY = cy;
+          bestScore = 0;
+          break;
+        }
+        // Strongly prioritize keeping stations uncovered, with small preference for staying close
+        const shiftDist = Math.hypot(cx - rawPt.x, cy - rawPt.y);
+        const score = ov.stationPen * 4 + ov.trainPen + shiftDist * 0.04;
+        if (score < bestScore) {
+          bestScore = score;
+          bestX = cx;
+          bestY = cy;
+        }
+      }
+
+      finalX = bestX;
+      finalY = bestY;
+    }
+
+    addToGrid(placedTrainGrid, { x: finalX, y: finalY, r: trainR });
+
+    const finalLngLat =
+      finalX === rawPt.x && finalY === rawPt.y
+        ? pose.coords
+        : (() => {
+            const u = map.unproject([finalX, finalY]);
+            return [u.lng, u.lat] as [number, number];
+          })();
+
+    return {
+      type: 'Feature' as const,
+      properties: {
+        tripId: t.tripId,
+        routeId: t.routeId,
+        destination: t.destination,
+        status: t.status,
+        sprite: spriteKey,
+        bearing: pose.bearing,
+        isSelected: selectedTrainId === t.tripId ? 1 : 0,
+      },
+      geometry: {
+        type: 'Point' as const,
+        coordinates: finalLngLat,
+      },
+    };
+  });
+
   return {
     type: 'FeatureCollection' as const,
-    features: filtered.map((t) => {
-      const pose = interpolateTrainPose(t, nowSec, staticData);
-      const spriteKey = ROUTE_COLORS[t.routeId] ? `train-${t.routeId}` : 'train-S';
-      return {
-        type: 'Feature' as const,
-        properties: {
-          tripId: t.tripId,
-          routeId: t.routeId,
-          sprite: spriteKey,
-          bearing: pose.bearing,
-          isSelected: selectedTrainId === t.tripId ? 1 : 0,
-        },
-        geometry: {
-          type: 'Point' as const,
-          coordinates: pose.coords,
-        },
-      };
-    }),
+    features,
   };
 }
 
@@ -347,12 +649,12 @@ export function SubwayMap({
         },
       });
 
-      // 4. Favorite station gold highlight halo
+      // 4. Favorite station gold highlight halo (MTA dots; PATH triangles bake halo into sprite)
       map.addLayer({
         id: 'stations-fav-halo',
         type: 'circle',
         source: 'subway-stations',
-        filter: ['==', ['get', 'isFav'], 1],
+        filter: ['all', ['!=', ['get', 'isPath'], 1], ['==', ['get', 'isFav'], 1]],
         paint: {
           'circle-radius': ['interpolate', ['linear'], ['zoom'], 10, 6.5, 13, 9.5, 16, 13],
           'circle-color': 'rgba(245, 166, 35, 0.28)',
@@ -361,12 +663,12 @@ export function SubwayMap({
         },
       });
 
-      // 5. Selected station vibrant blue ring
+      // 5. Selected station vibrant blue ring (MTA dots; PATH triangles bake halo into sprite)
       map.addLayer({
         id: 'stations-selected-ring',
         type: 'circle',
         source: 'subway-stations',
-        filter: ['==', ['get', 'isSelected'], 1],
+        filter: ['all', ['!=', ['get', 'isPath'], 1], ['==', ['get', 'isSelected'], 1]],
         paint: {
           'circle-radius': ['interpolate', ['linear'], ['zoom'], 10, 9, 13, 13, 16, 17],
           'circle-color': 'rgba(0, 98, 207, 0.18)',
@@ -415,7 +717,7 @@ export function SubwayMap({
         },
       });
 
-      // 6b. PATH station markers (white triangle with charcoal outline)
+      // 6b. PATH station markers (white triangle with charcoal outline; offset side-by-side at shared MTA hubs)
       map.addLayer({
         id: 'path-station-triangles',
         type: 'symbol',
@@ -431,6 +733,7 @@ export function SubwayMap({
             'path-stop-default',
           ],
           'icon-size': ['interpolate', ['linear'], ['zoom'], 10, 0.45, 13, 0.68, 16, 0.94],
+          'icon-offset': ['get', 'iconOffset'],
           'icon-allow-overlap': true,
           'icon-ignore-placement': true,
         },
@@ -504,18 +807,46 @@ export function SubwayMap({
       });
       popupRef.current = hoverPopup;
 
-      map.on('mouseenter', 'live-trains-bullets', () => {
+      map.on('mouseenter', 'live-trains-bullets', (e) => {
         map.getCanvas().style.cursor = 'pointer';
+        const feat = e.features?.[0];
+        if (!feat || feat.geometry.type !== 'Point') return;
+        const coords = feat.geometry.coordinates as [number, number];
+        const routeId = String(feat.properties?.routeId || '');
+        const label = ROUTE_COLORS[routeId]?.label ?? routeId;
+        const dest = String(feat.properties?.destination || '');
+        const st = String(feat.properties?.status || '');
+        const statusText =
+          st === 'STOPPED_AT' ? 'At station' : st === 'INCOMING_AT' ? 'Approaching' : 'In transit';
+        hoverPopup
+          .setLngLat(coords)
+          .setHTML(
+            `<div style="font-family:'Plus Jakarta Sans',sans-serif;padding:2px 4px;">
+              <div style="font-weight:700;font-size:12.5px;color:#111318;">${label} &rarr; ${dest}</div>
+              <div style="font-size:11px;color:#5a616e;margin-top:2px;">${statusText}</div>
+            </div>`
+          )
+          .addTo(map);
       });
       map.on('mouseleave', 'live-trains-bullets', () => {
         map.getCanvas().style.cursor = '';
+        hoverPopup.remove();
       });
 
       const handleStationEnter = (e: maplibregl.MapLayerMouseEvent) => {
         map.getCanvas().style.cursor = 'pointer';
         const feat = e.features?.[0];
         if (!feat || feat.geometry.type !== 'Point') return;
-        const coords = feat.geometry.coordinates as [number, number];
+        const rawCoords = feat.geometry.coordinates as [number, number];
+        const stId = String(feat.properties?.id || '');
+        const off = PATH_OVERLAP_OFFSETS[stId];
+        let popupCoords = rawCoords;
+        if (off) {
+          const p = map.project(rawCoords);
+          const s = getPathTriangleIconSize(map.getZoom());
+          const u = map.unproject([p.x + off[0] * s, p.y + off[1] * s]);
+          popupCoords = [u.lng, u.lat];
+        }
         const name = String(feat.properties?.name || '');
         const routesStr = String(feat.properties?.routesStr || '')
           .replace(/PATH_[A-Z]+/g, 'PATH')
@@ -523,7 +854,7 @@ export function SubwayMap({
           .filter((v, i, arr) => arr.indexOf(v) === i)
           .join(' ');
         hoverPopup
-          .setLngLat(coords)
+          .setLngLat(popupCoords)
           .setHTML(
             `<div style="font-family:'Plus Jakarta Sans',sans-serif;padding:2px 4px;">
               <div style="font-weight:700;font-size:12.5px;color:#111318;">${name}</div>
@@ -550,32 +881,84 @@ export function SubwayMap({
         map.getCanvas().style.cursor = '';
       });
 
-      // Click handler: prioritize live train, then station dots/triangles/transfer connectors
+      const featureCenterDist = (feat: maplibregl.MapGeoJSONFeature, pt: maplibregl.Point): number => {
+        if (feat.geometry.type !== 'Point') return 999;
+        const coords = feat.geometry.coordinates as [number, number];
+        const proj = map.project(coords);
+        const stId = String(feat.properties?.id || '');
+        const off = feat.layer.id === 'path-station-triangles' ? PATH_OVERLAP_OFFSETS[stId] : undefined;
+        const s = off ? getPathTriangleIconSize(map.getZoom()) : 0;
+        return Math.hypot(pt.x - (proj.x + (off ? off[0] * s : 0)), pt.y - (proj.y + (off ? off[1] * s : 0)));
+      };
+
+      const STATION_CLICK_LAYERS = [
+        'path-station-triangles',
+        'stations-dots',
+        'stations-fav-halo',
+        'transfer-connectors-casing',
+      ];
+
+      // Click handler: cleanly resolve side-by-side stations and trains by closest rendered center
       map.on('click', (e) => {
+        const stationHits = map.queryRenderedFeatures(e.point, {
+          layers: STATION_CLICK_LAYERS,
+        });
         const trainHits = map.queryRenderedFeatures(e.point, {
           layers: ['live-trains-bullets'],
         });
-        if (trainHits.length > 0) {
-          const tripId = String(trainHits[0].properties?.tripId || '');
-          const matched = trainsRef.current.find((t) => t.tripId === tripId);
-          if (matched) {
-            onSelectTrainRef.current(matched);
-            return;
-          }
-        }
 
-        const stationHits = map.queryRenderedFeatures(e.point, {
-          layers: ['path-station-triangles', 'stations-dots', 'stations-fav-halo', 'transfer-connectors-casing'],
-        });
-        if (stationHits.length > 0) {
-          const props = stationHits[0].properties;
+        const pickStation = (hits: maplibregl.MapGeoJSONFeature[]) => {
+          const sorted = [...hits].sort(
+            (a, b) => featureCenterDist(a, e.point) - featureCenterDist(b, e.point)
+          );
+          const props = sorted[0]?.properties;
           const stationId = String(props?.id || props?.stationId || '');
           if (stationId) {
             onSelectTrainRef.current(null);
             onSelectStationRef.current(stationId);
-            return;
+            return true;
           }
+          return false;
+        };
+
+        const pickTrain = (hits: maplibregl.MapGeoJSONFeature[]) => {
+          const sorted = [...hits].sort(
+            (a, b) => featureCenterDist(a, e.point) - featureCenterDist(b, e.point)
+          );
+          const tripId = String(sorted[0]?.properties?.tripId || '');
+          const matched = trainsRef.current.find((t) => t.tripId === tripId);
+          if (matched) {
+            onSelectTrainRef.current(matched);
+            return true;
+          }
+          return false;
+        };
+
+        if (stationHits.length > 0 && trainHits.length > 0) {
+          const stDist = Math.min(...stationHits.map((h) => featureCenterDist(h, e.point)));
+          const trDist = Math.min(...trainHits.map((h) => featureCenterDist(h, e.point)));
+          // Give stations a slight tie-breaker edge when edges graze
+          if (stDist <= trDist + 2) {
+            if (pickStation(stationHits)) return;
+          }
+          if (pickTrain(trainHits)) return;
+          if (pickStation(stationHits)) return;
+        } else if (stationHits.length > 0) {
+          if (pickStation(stationHits)) return;
+        } else if (trainHits.length > 0) {
+          if (pickTrain(trainHits)) return;
         }
+
+        // Gentle +-5px touch tolerance for tapping small station circles/triangles on mobile
+        const pad = 5;
+        const bbox: [maplibregl.PointLike, maplibregl.PointLike] = [
+          [e.point.x - pad, e.point.y - pad],
+          [e.point.x + pad, e.point.y + pad],
+        ];
+        const nearStations = map.queryRenderedFeatures(bbox, { layers: STATION_CLICK_LAYERS });
+        if (nearStations.length > 0 && pickStation(nearStations)) return;
+        const nearTrains = map.queryRenderedFeatures(bbox, { layers: ['live-trains-bullets'] });
+        if (nearTrains.length > 0 && pickTrain(nearTrains)) return;
 
         onSelectTrainRef.current(null);
       });
@@ -653,11 +1036,14 @@ export function SubwayMap({
     }
   }, [mapReady, staticData, favoriteIds, selectedStationId, activeLineFilter]);
 
-  // Update live trains immediately on data change AND interpolate along curved tracks every 1s
+  // Update live trains immediately on data change, smoothly every 1s, and on zoom/rotate so side-by-side clearance adapts
   useEffect(() => {
     if (!mapReady || !mapRef.current) return;
+    const map = mapRef.current;
+    let rafId: number | null = null;
+
     const updateTrainsLayer = () => {
-      const src = mapRef.current?.getSource('live-trains') as maplibregl.GeoJSONSource | undefined;
+      const src = map.getSource('live-trains') as maplibregl.GeoJSONSource | undefined;
       if (!src) return;
       src.setData(
         buildTrainsGeoJson(
@@ -665,14 +1051,30 @@ export function SubwayMap({
           activeFilterRef.current,
           selectedTrainIdRef.current,
           Date.now() / 1000,
-          staticDataRef.current
+          staticDataRef.current,
+          map
         )
       );
     };
 
+    const scheduleUpdate = () => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        updateTrainsLayer();
+      });
+    };
+
     updateTrainsLayer();
     const timer = window.setInterval(updateTrainsLayer, 1000);
-    return () => window.clearInterval(timer);
+    map.on('zoom', scheduleUpdate);
+    map.on('rotate', scheduleUpdate);
+    return () => {
+      window.clearInterval(timer);
+      map.off('zoom', scheduleUpdate);
+      map.off('rotate', scheduleUpdate);
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+    };
   }, [mapReady, trains, activeLineFilter, selectedTrainId, staticData]);
 
   // Render pulsing blue User Current Location marker

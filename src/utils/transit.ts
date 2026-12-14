@@ -786,22 +786,42 @@ export function createHeadingArrowSprite(): {
 
 /**
  * Generates a crisp high-DPI triangle sprite for PATH stations
- * (white fill + charcoal border matching MTA circles, plus gold/blue states).
+ * (white fill + charcoal border matching MTA circles, plus gold/blue highlight halos).
  */
 export function createPathStopTriangleSprite(variant: 'default' | 'fav' | 'selected'): {
   width: number;
   height: number;
   data: Uint8Array;
 } {
-  const size = 48;
+  const size = 64;
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
   const ctx = canvas.getContext('2d')!;
 
   const cx = size / 2;
-  const topY = 7;
-  const bottomY = 39;
+  const cy = size / 2;
+
+  if (variant === 'selected') {
+    ctx.beginPath();
+    ctx.arc(cx, cy + 2, 27, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(0, 98, 207, 0.22)';
+    ctx.fill();
+    ctx.lineWidth = 3.5;
+    ctx.strokeStyle = '#0062CF';
+    ctx.stroke();
+  } else if (variant === 'fav') {
+    ctx.beginPath();
+    ctx.arc(cx, cy + 2, 24, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(245, 166, 35, 0.30)';
+    ctx.fill();
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = '#D98200';
+    ctx.stroke();
+  }
+
+  const topY = 15;
+  const bottomY = 47;
   const halfBase = 18.5;
 
   const fill =
