@@ -404,7 +404,16 @@ export function App() {
   }, []);
 
   const handleSelectTrain = useCallback((train: LiveTrain | null) => {
-    setSelectedTrainId(train ? train.tripId : null);
+    if (train) {
+      setSelectedStationId(null);
+      setLineFilterOpen(false);
+      if (window.location.pathname !== '/') {
+        window.history.pushState({}, '', '/');
+      }
+      setSelectedTrainId(train.tripId);
+    } else {
+      setSelectedTrainId(null);
+    }
   }, []);
 
   const selectedTrain = useMemo(() => {
