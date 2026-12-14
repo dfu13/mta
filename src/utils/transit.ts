@@ -786,42 +786,22 @@ export function createHeadingArrowSprite(): {
 
 /**
  * Generates a crisp high-DPI triangle sprite for PATH stations
- * (white fill + charcoal border matching MTA circles, plus gold/blue highlight halos).
+ * (white fill + charcoal border matching MTA circles, plus gold/blue states).
  */
 export function createPathStopTriangleSprite(variant: 'default' | 'fav' | 'selected'): {
   width: number;
   height: number;
   data: Uint8Array;
 } {
-  const size = 64;
+  const size = 48;
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
   const ctx = canvas.getContext('2d')!;
 
   const cx = size / 2;
-  const cy = size / 2;
-
-  if (variant === 'selected') {
-    ctx.beginPath();
-    ctx.arc(cx, cy + 2, 27, 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(0, 98, 207, 0.22)';
-    ctx.fill();
-    ctx.lineWidth = 3.5;
-    ctx.strokeStyle = '#0062CF';
-    ctx.stroke();
-  } else if (variant === 'fav') {
-    ctx.beginPath();
-    ctx.arc(cx, cy + 2, 24, 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(245, 166, 35, 0.30)';
-    ctx.fill();
-    ctx.lineWidth = 3;
-    ctx.strokeStyle = '#D98200';
-    ctx.stroke();
-  }
-
-  const topY = 15;
-  const bottomY = 47;
+  const topY = 7;
+  const bottomY = 39;
   const halfBase = 18.5;
 
   const fill =
@@ -846,6 +826,176 @@ export function createPathStopTriangleSprite(variant: 'default' | 'fav' | 'selec
   return {
     width: size,
     height: size,
+    data: new Uint8Array(imgData.data.buffer),
+  };
+}
+
+export type OverlapBubbleVisualItem =
+  | { kind: 'mta'; state: 'default' | 'fav' | 'selected' }
+  | { kind: 'path'; state: 'default' | 'fav' | 'selected' }
+  | { kind: 'train'; routeId: string; selected?: boolean }
+  | { kind: 'more'; count: number };
+
+export const BUBBLE_SLOT_CANVAS_PX = 34; // 17 logical CSS px at icon-size 1.0
+export const BUBBLE_GAP_CANVAS_PX = 4; // 2 logical CSS px at icon-size 1.0
+export const BUBBLE_PAD_X_CANVAS_PX = 10; // 5 logical CSS px at icon-size 1.0
+export const BUBBLE_MARGIN_CANVAS_PX = 8; // shadow margin around pill
+
+/**
+ * Generates a sleek retina white oval/pill sprite containing 2+ icons side-by-side
+ * (e.g., MTA circle + PATH triangle, station + live train bullet, or multiple trains).
+ */
+export function createOverlapBubbleSprite(
+  items: OverlapBubbleVisualItem[],
+  highlight: 'default' | 'fav' | 'selected' = 'default'
+): {
+  width: number;
+  height: number;
+  data: Uint8Array;
+} {
+  const n = Math.max(1, items.length);
+  const contentW = n * BUBBLE_SLOT_CANVAS_PX + (n - 1) * BUBBLE_GAP_CANVAS_PX;
+  const pillW = contentW + BUBBLE_PAD_X_CANVAS_PX * 2;
+  const pillH = 44;
+  const margin = BUBBLE_MARGIN_CANVAS_PX;
+  const width = Math.ceil(pillW + margin * 2);
+  const height = Math.ceil(pillH + margin * 2);
+
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d')!;
+
+  const rx = margin;
+  const ry = margin;
+  const radius = pillH / 2;
+
+  const drawPillPath = () => {
+    ctx.beginPath();
+    ctx.moveTo(rx + radius, ry);
+    ctx.lineTo(rx + pillW - radius, ry);
+    ctx.arc(rx + pillW - radius, ry + radius, radius, -Math.PI / 2, Math.PI / 2);
+    ctx.lineTo(rx + radius, ry + pillH);
+    ctx.arc(rx + radius, ry + radius, radius, Math.PI / 2, (3 * Math.PI) / 2);
+    ctx.closePath();
+  };
+
+  // Soft elevation shadow + white capsule fill
+  ctx.save();
+  ctx.shadowColor = 'rgba(17, 19, 24, 0.26)';
+  ctx.shadowBlur = 7;
+  ctx.shadowOffsetY = 2;
+  drawPillPath();
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fill();
+  ctx.restore();
+
+  // Crisp oval border
+  drawPillPath();
+  ctx.lineWidth = highlight === 'selected' ? 3.2 : 2.4;
+  ctx.strokeStyle =
+    highlight === 'selected' ? '#0062CF' : highlight === 'fav' ? '#D98200' : '#111318';
+  ctx.stroke();
+
+  const cy = height / 2;
+  const startX = margin + BUBBLE_PAD_X_CANVAS_PX + BUBBLE_SLOT_CANVAS_PX / 2;
+
+  items.forEach((item, idx) => {
+    const cx = startX + idx * (BUBBLE_SLOT_CANVAS_PX + BUBBLE_GAP_CANVAS_PX);
+
+    if (item.kind === 'mta') {
+      const r = 11.5;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.fillStyle =
+        item.state === 'selected' ? '#0062CF' : item.state === 'fav' ? '#FFF5E0' : '#FFFFFF';
+      ctx.fill();
+      ctx.lineWidth = 3.8;
+      ctx.strokeStyle =
+        item.state === 'selected' ? '#FFFFFF' : item.state === 'fav' ? '#D98200' : '#111318';
+      ctx.stroke();
+      if (item.state === 'selected') {
+        ctx.beginPath();
+        ctx.arc(cx, cy, r + 2, 0, Math.PI * 2);
+        ctx.lineWidth = 2.2;
+        ctx.strokeStyle = '#0062CF';
+        ctx.stroke();
+      }
+    } else if (item.kind === 'path') {
+      const topY = cy - 11.5;
+      const bottomY = cy + 10.5;
+      const halfBase = 12.5;
+      ctx.beginPath();
+      ctx.moveTo(cx, topY);
+      ctx.lineTo(cx + halfBase, bottomY);
+      ctx.lineTo(cx - halfBase, bottomY);
+      ctx.closePath();
+      ctx.lineJoin = 'round';
+      ctx.fillStyle =
+        item.state === 'selected' ? '#0062CF' : item.state === 'fav' ? '#FFF5E0' : '#FFFFFF';
+      ctx.fill();
+      ctx.lineWidth = 3.6;
+      ctx.strokeStyle =
+        item.state === 'selected' ? '#0062CF' : item.state === 'fav' ? '#D98200' : '#111318';
+      ctx.stroke();
+    } else if (item.kind === 'train') {
+      const style = getRouteStyle(item.routeId);
+      const r = 14.5;
+      if (item.routeId === 'PATH_BLU_YEL') {
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(cx, cy, r, 0, Math.PI * 2);
+        ctx.clip();
+        ctx.fillStyle = '#4D92FB';
+        ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
+        ctx.beginPath();
+        ctx.moveTo(cx + r, cy - r);
+        ctx.lineTo(cx + r, cy + r);
+        ctx.lineTo(cx - r, cy + r);
+        ctx.closePath();
+        ctx.fillStyle = '#FF9900';
+        ctx.fill();
+        ctx.restore();
+      } else {
+        ctx.beginPath();
+        ctx.arc(cx, cy, r, 0, Math.PI * 2);
+        ctx.fillStyle = style.bg;
+        ctx.fill();
+      }
+      if (item.selected) {
+        ctx.beginPath();
+        ctx.arc(cx, cy, r + 1.5, 0, Math.PI * 2);
+        ctx.lineWidth = 2.4;
+        ctx.strokeStyle = '#111318';
+        ctx.stroke();
+      }
+      ctx.fillStyle = item.routeId === 'PATH_BLU_YEL' ? '#FFFFFF' : style.fg;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      const fontSize = style.label.length >= 4 ? 8.5 : style.label.length > 2 ? 11 : 17.5;
+      ctx.font = `800 ${fontSize}px "Helvetica Neue", "Plus Jakarta Sans", Arial, sans-serif`;
+      ctx.fillText(style.label, cx, cy + 0.5);
+    } else {
+      const r = 13.5;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.fillStyle = '#EDF0F5';
+      ctx.fill();
+      ctx.lineWidth = 1.6;
+      ctx.strokeStyle = '#C7CDD8';
+      ctx.stroke();
+      ctx.fillStyle = '#111318';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = '800 13px "Helvetica Neue", "Plus Jakarta Sans", Arial, sans-serif';
+      ctx.fillText(`+${item.count}`, cx, cy + 0.5);
+    }
+  });
+
+  const imgData = ctx.getImageData(0, 0, width, height);
+  return {
+    width,
+    height,
     data: new Uint8Array(imgData.data.buffer),
   };
 }
