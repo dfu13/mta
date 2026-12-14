@@ -988,6 +988,7 @@ def load_subway_entrances(stations_list, stop_to_st, st_by_id):
             return 0, 'Building Entrance'
         return 0, 'Subway Stairs'
 
+    raw_candidates = []
     for r in raw_rows:
         try:
             lat = float(r['entrance_latitude'])
@@ -1010,27 +1011,59 @@ def load_subway_entrances(stations_list, stop_to_st, st_by_id):
             st_id = best_id
         if not st_id:
             continue
+
+        # Resolve closest parent stop inside this station & distance to it
+        st_pids = [p for p in st_by_id[st_id].get('stopIds', []) if p in parents]
+        if gtfs_id and gtfs_id in parents and stop_to_st.get(gtfs_id) == st_id:
+            parent_pid = gtfs_id
+            own_dist_m = min(
+                [haversine_m(lat, lon, parents[p]['lat'], parents[p]['lon']) for p in st_pids]
+                or [haversine_m(lat, lon, parents[gtfs_id]['lat'], parents[gtfs_id]['lon'])]
+            )
+        elif st_pids:
+            parent_pid = min(
+                st_pids,
+                key=lambda p: haversine_m(lat, lon, parents[p]['lat'], parents[p]['lon']),
+            )
+            own_dist_m = haversine_m(lat, lon, parents[parent_pid]['lat'], parents[parent_pid]['lon'])
+        else:
+            parent_pid = gtfs_id
+            own_dist_m = haversine_m(lat, lon, st_by_id[st_id]['lat'], st_by_id[st_id]['lon'])
+
+        # Drop blatant NY Open Data coordinate typos (e.g. R44 86 St exit mapped 875m away at 77 St)
+        if own_dist_m > 350.0:
+            continue
+
         kind, label = classify_entrance(
             r.get('entrance_type'),
             r.get('entry_allowed'),
             r.get('exit_allowed'),
         )
-        # Track raw entrance -> parent stop mapping for tight platform footprint fitting
-        if gtfs_id and gtfs_id in parents:
-            entrances_by_parent[gtfs_id].append((round(lon, 6), round(lat, 6)))
-        else:
-            # Attach to closest parent stop in this station
-            st_pids = st_by_id[st_id].get('stopIds', [])
-            if st_pids:
-                closest_pid = min(
-                    st_pids,
-                    key=lambda p: haversine_m(lat, lon, parents[p]['lat'], parents[p]['lon']) if p in parents else 1e9,
-                )
-                entrances_by_parent[closest_pid].append((round(lon, 6), round(lat, 6)))
+        raw_candidates.append((own_dist_m, round(lon, 6), round(lat, 6), st_id, parent_pid, kind, label))
+
+    # Process closest-to-parent entrances first so shared out-of-fare-control building arcades
+    # (e.g. 1633 Broadway listed under both 50 St 1 at 41m and 50 St C/E at 165m, or Dey St
+    # Concourse listed under both Fulton St and WTC) attach ONLY to the station they sit next to,
+    # preventing one station's grey footprint from extending across blocks into another!
+    raw_candidates.sort(key=lambda item: item[0])
+    priority = {1: 3, 0: 2, 2: 1}
+    accepted_mta = []  # list of (lon, lat, st_id, record)
+
+    for own_dist_m, lon, lat, st_id, parent_pid, kind, label in raw_candidates:
+        # If this exact physical entrance (<= 8m) was already claimed by a CLOSER uncombined station, skip it
+        claimed_by_other = False
+        for ex_lon, ex_lat, ex_sid, _ in accepted_mta:
+            if ex_sid != st_id and haversine_m(lat, lon, ex_lat, ex_lon) <= 8.0:
+                claimed_by_other = True
+                break
+        if claimed_by_other:
+            continue
+
+        if parent_pid and parent_pid in parents:
+            entrances_by_parent[parent_pid].append((lon, lat))
 
         # Deduplicate points within 5m of an existing entrance at the same station
         # Prefer ADA Elevator (1) > Entry (0) > Exit Only (2)
-        priority = {1: 3, 0: 2, 2: 1}
         merged = False
         for existing in entrances_by_station[st_id]:
             if haversine_m(lat, lon, existing[1], existing[0]) <= 5.0:
@@ -1040,9 +1073,10 @@ def load_subway_entrances(stations_list, stop_to_st, st_by_id):
                 merged = True
                 break
         if not merged:
-            rec = [round(lon, 6), round(lat, 6), st_id, kind, label]
+            rec = [lon, lat, st_id, kind, label]
             entrances_by_station[st_id].append(rec)
             all_entrances.append(rec)
+            accepted_mta.append((lon, lat, st_id, rec))
 
     # Also add any PATH GTFS location_type == 2 entrances if present
     path_stops_file = f'{PATH_GTFS_DIR}/stops.txt'

@@ -53,6 +53,7 @@ import {
 } from './utils/destinations';
 import {
   FILTER_ROUTES,
+  interpolateTrainPose,
   isWithinNycMetro,
   routeMatchesFilter,
 } from './utils/transit';
@@ -415,6 +416,29 @@ export function App() {
       setSelectedTrainId(null);
     }
   }, []);
+
+  const handleSelectTrainFromStop = useCallback(
+    (train: LiveTrain) => {
+      setActiveView('map');
+      setSelectedStationId(null);
+      setLineFilterOpen(false);
+      if (activeLineFilter && !routeMatchesFilter(train.routeId, activeLineFilter)) {
+        setActiveLineFilter(null);
+      }
+      if (window.location.pathname !== '/') {
+        window.history.pushState({}, '', '/');
+      }
+      setSelectedTrainId(train.tripId);
+      const { coords } = interpolateTrainPose(train, Date.now() / 1000, staticData);
+      setFlyRequest({
+        lat: coords[1],
+        lon: coords[0],
+        zoom: 14.8,
+        nonce: Date.now(),
+      });
+    },
+    [activeLineFilter, staticData]
+  );
 
   const selectedTrain = useMemo(() => {
     if (!selectedTrainId || !liveData) return null;
@@ -1322,6 +1346,7 @@ export function App() {
               onAddDestination={handleOpenAddDestination}
               onEditDestination={handleOpenEditDestination}
               onSelectStation={handleSelectStation}
+              onSelectTrain={handleSelectTrainFromStop}
               onRequestLocation={() => requestUserLocation(true)}
               onUseMidtownDemo={handleUseMidtownDemo}
             />

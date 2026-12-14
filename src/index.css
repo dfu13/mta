@@ -1169,8 +1169,46 @@ button {
   border-bottom: 1px solid var(--border-hairline);
 }
 
-.arrival-row:last-child {
+button.arrival-row.clickable {
+  width: 100%;
+  border: none;
+  border-bottom: 1px solid var(--border-hairline);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.14s ease;
+}
+
+button.arrival-row.clickable:hover {
+  background: var(--surface-hover);
+}
+
+button.arrival-row.clickable:active {
+  background: var(--surface-subtle);
+}
+
+.arrival-row:last-child,
+button.arrival-row.clickable:last-child {
   border-bottom: none;
+}
+
+.arrival-right-group {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+}
+
+.arrival-chevron {
+  color: var(--ink-muted);
+  opacity: 0.65;
+  flex-shrink: 0;
+  transition: transform 0.14s ease, opacity 0.14s ease;
+}
+
+button.arrival-row.clickable:hover .arrival-chevron {
+  opacity: 1;
+  transform: translateX(2px);
 }
 
 .arrival-left {

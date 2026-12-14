@@ -13,7 +13,7 @@ import {
   RefreshCw,
   Star,
 } from 'lucide-react';
-import type { ArrivalItem, SavedDestination, Station, WalkEstimate } from '../types';
+import type { ArrivalItem, LiveTrain, SavedDestination, Station, WalkEstimate } from '../types';
 import { buildStationDepartures, type LiveClientSnapshot } from '../services/mtaClient';
 import {
   formatScheduleSummary,
@@ -54,6 +54,7 @@ interface StopViewProps {
   onAddDestination: (stationId: string) => void;
   onEditDestination: (destination: SavedDestination) => void;
   onSelectStation: (stationId: string) => void;
+  onSelectTrain: (train: LiveTrain) => void;
   onRequestLocation: () => void;
   onUseMidtownDemo: () => void;
 }
@@ -89,6 +90,7 @@ export function StopView({
   onAddDestination,
   onEditDestination,
   onSelectStation,
+  onSelectTrain,
   onRequestLocation,
   onUseMidtownDemo,
 }: StopViewProps) {
@@ -106,6 +108,35 @@ export function StopView({
     if (!liveData) return null;
     return buildStationDepartures(station, liveData);
   }, [station, liveData]);
+
+  const liveTrainByTripId = useMemo(() => {
+    const map = new Map<string, LiveTrain>();
+    for (const tr of liveData?.trains ?? []) {
+      map.set(tr.tripId, tr);
+    }
+    return map;
+  }, [liveData]);
+
+  const findLiveTrainForArrival = (item: ArrivalItem): LiveTrain | null => {
+    const exact = liveTrainByTripId.get(item.tripId);
+    if (exact) return exact;
+    if (item.routeId.startsWith('PATH') && item.timing !== 'scheduled' && liveData) {
+      let best: LiveTrain | null = null;
+      let bestDiff = 95;
+      for (const tr of liveData.trains) {
+        if (tr.routeId !== item.routeId || tr.direction !== item.direction) continue;
+        const stopMatch = tr.upcomingStops.find((s) => s.stationId === station.id);
+        if (!stopMatch) continue;
+        const diff = Math.abs(stopMatch.arrivalTime - item.arrivalTime);
+        if (diff <= bestDiff) {
+          bestDiff = diff;
+          best = tr;
+        }
+      }
+      return best;
+    }
+    return null;
+  };
 
   const hasSuspensionAlert = Boolean(data?.alerts.some((a) => a.effect === 'NO_SERVICE'));
   useEffect(() => {
@@ -445,8 +476,9 @@ export function StopView({
               northbound.map((item) => {
                 const eta = formatMinutesAway(item.arrivalTime, nowMs, item.timing);
                 const isScheduled = item.timing === 'scheduled';
-                return (
-                  <div key={`${item.tripId}-${item.stopId}`} className="arrival-row">
+                const liveTrain = findLiveTrainForArrival(item);
+                const content = (
+                  <>
                     <div className="arrival-left">
                       <RouteBullet routeId={item.routeId} size="md" />
                       <div className="arrival-info">
@@ -465,16 +497,34 @@ export function StopView({
                         </div>
                       </div>
                     </div>
-                    <div className="arrival-right">
-                      <div
-                        className={`arrival-countdown ${eta.imminent ? 'imminent' : ''} ${
-                          isScheduled ? 'scheduled' : ''
-                        }`}
-                      >
-                        {eta.text}
+                    <div className="arrival-right-group">
+                      <div className="arrival-right">
+                        <div
+                          className={`arrival-countdown ${eta.imminent ? 'imminent' : ''} ${
+                            isScheduled ? 'scheduled' : ''
+                          }`}
+                        >
+                          {eta.text}
+                        </div>
+                        <div className="arrival-clock">{formatClockTime(item.arrivalTime)}</div>
                       </div>
-                      <div className="arrival-clock">{formatClockTime(item.arrivalTime)}</div>
+                      {liveTrain && <ChevronRight size={15} className="arrival-chevron" />}
                     </div>
+                  </>
+                );
+                return liveTrain ? (
+                  <button
+                    key={`${item.tripId}-${item.stopId}`}
+                    type="button"
+                    className="arrival-row clickable"
+                    onClick={() => onSelectTrain(liveTrain)}
+                    title={`Show ${item.routeId} train to ${item.destination} on map`}
+                  >
+                    {content}
+                  </button>
+                ) : (
+                  <div key={`${item.tripId}-${item.stopId}`} className="arrival-row">
+                    {content}
                   </div>
                 );
               })
@@ -512,8 +562,9 @@ export function StopView({
               southbound.map((item) => {
                 const eta = formatMinutesAway(item.arrivalTime, nowMs, item.timing);
                 const isScheduled = item.timing === 'scheduled';
-                return (
-                  <div key={`${item.tripId}-${item.stopId}`} className="arrival-row">
+                const liveTrain = findLiveTrainForArrival(item);
+                const content = (
+                  <>
                     <div className="arrival-left">
                       <RouteBullet routeId={item.routeId} size="md" />
                       <div className="arrival-info">
@@ -532,16 +583,34 @@ export function StopView({
                         </div>
                       </div>
                     </div>
-                    <div className="arrival-right">
-                      <div
-                        className={`arrival-countdown ${eta.imminent ? 'imminent' : ''} ${
-                          isScheduled ? 'scheduled' : ''
-                        }`}
-                      >
-                        {eta.text}
+                    <div className="arrival-right-group">
+                      <div className="arrival-right">
+                        <div
+                          className={`arrival-countdown ${eta.imminent ? 'imminent' : ''} ${
+                            isScheduled ? 'scheduled' : ''
+                          }`}
+                        >
+                          {eta.text}
+                        </div>
+                        <div className="arrival-clock">{formatClockTime(item.arrivalTime)}</div>
                       </div>
-                      <div className="arrival-clock">{formatClockTime(item.arrivalTime)}</div>
+                      {liveTrain && <ChevronRight size={15} className="arrival-chevron" />}
                     </div>
+                  </>
+                );
+                return liveTrain ? (
+                  <button
+                    key={`${item.tripId}-${item.stopId}`}
+                    type="button"
+                    className="arrival-row clickable"
+                    onClick={() => onSelectTrain(liveTrain)}
+                    title={`Show ${item.routeId} train to ${item.destination} on map`}
+                  >
+                    {content}
+                  </button>
+                ) : (
+                  <div key={`${item.tripId}-${item.stopId}`} className="arrival-row">
+                    {content}
                   </div>
                 );
               })
