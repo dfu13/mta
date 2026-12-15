@@ -513,20 +513,22 @@ button {
 .map-fab-stack {
   position: absolute;
   right: 16px;
-  bottom: 48px;
+  bottom: 18px;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  z-index: 15;
+  z-index: 35;
 }
 
 .map-fab {
+  position: relative;
   width: 44px;
   height: 44px;
   border-radius: var(--radius-md);
   border: 1px solid var(--border-hairline);
   background: var(--surface-primary);
   backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
   color: var(--ink-primary);
   box-shadow: var(--shadow-md);
   display: inline-flex;
@@ -545,6 +547,67 @@ button {
   background: var(--accent-blue);
   color: #ffffff;
   border-color: var(--accent-blue);
+}
+
+.map-fab.filter-active {
+  background: var(--ink-primary);
+  color: #ffffff;
+  border-color: var(--ink-primary);
+}
+
+.map-fab.refresh-fab {
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px 2px 3px;
+}
+
+.map-fab.refresh-fab.spinning svg {
+  animation: spin 0.75s linear infinite;
+}
+
+.map-fab.refresh-fab.stale {
+  color: #b45309;
+  border-color: rgba(217, 119, 6, 0.45);
+  background: rgba(255, 251, 235, 0.94);
+}
+
+.map-fab-age {
+  font-size: 9.5px;
+  font-weight: 800;
+  font-family: var(--font-mono);
+  line-height: 1;
+  letter-spacing: -0.02em;
+  color: var(--ink-muted);
+}
+
+.map-fab.refresh-fab.stale .map-fab-age {
+  color: #b45309;
+}
+
+.map-fab-badge {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--accent-blue);
+  color: #ffffff;
+  border: 2px solid #ffffff;
+  font-size: 10px;
+  font-weight: 800;
+  font-family: var(--font-mono);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+}
+
+.line-filter-popover.fab-popover {
+  top: auto;
+  bottom: 0;
+  right: calc(100% + 10px);
 }
 
 /* ========================================================
@@ -1590,20 +1653,17 @@ button.arrival-row.clickable:hover .arrival-chevron {
     height: 42px;
   }
 
-  .line-filter-popover {
+  .line-filter-popover,
+  .line-filter-popover.fab-popover {
+    top: auto;
     right: 0;
-    width: calc(100vw - 20px);
-  }
-
-  /* Leave room for fixed bottom 2-tab bar */
-  .maplibregl-ctrl-bottom-right {
-    margin-bottom: calc(var(--bottom-nav-height) + env(safe-area-inset-bottom) + 8px);
-    margin-right: 10px;
+    bottom: calc(100% + 10px);
+    width: calc(100vw - 24px);
   }
 
   .map-fab-stack {
     right: 12px;
-    bottom: calc(var(--bottom-nav-height) + env(safe-area-inset-bottom) + 46px);
+    bottom: calc(var(--bottom-nav-height) + env(safe-area-inset-bottom) + 14px);
   }
 
   .train-inspector {
@@ -1616,7 +1676,7 @@ button.arrival-row.clickable:hover .arrival-chevron {
 
   /* Full-screen Favorites & Nearby tab above bottom nav */
   .stops-page {
-    padding-top: calc(max(10px, env(safe-area-inset-top)) + 52px);
+    padding-top: max(12px, env(safe-area-inset-top));
     padding-bottom: calc(var(--bottom-nav-height) + env(safe-area-inset-bottom));
   }
 

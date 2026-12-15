@@ -165,6 +165,8 @@ export function App() {
     lat: number;
     lon: number;
     zoom?: number;
+    bearing?: number;
+    pitch?: number;
     nonce: number;
   } | null>(null);
 
@@ -1007,12 +1009,6 @@ export function App() {
     minuteBucket,
   ]);
 
-  const visibleTrainCount = useMemo(() => {
-    if (!liveData) return 0;
-    if (activeLineFilter.length === 0) return liveData.trainCount;
-    return liveData.trains.filter((t) => routeMatchesFilter(t.routeId, activeLineFilter)).length;
-  }, [liveData, activeLineFilter]);
-
   // Fetch real OSM street-grid walking polylines & exact durations whenever a route is opened in Navigation View
   useEffect(() => {
     if (!activeNavigation) {
@@ -1151,6 +1147,14 @@ export function App() {
   }, [activeNavigation, userLocation, stationById, staticData?.stops, staticData?.entrances]);
 
   const updatedAgoSec = liveData ? Math.max(0, Math.floor((nowMs - liveData.updatedAt) / 1000)) : null;
+  const isFeedStale = Boolean(updatedAgoSec !== null && updatedAgoSec > 45);
+  const refreshAgeLabel = !liveData
+    ? '…'
+    : updatedAgoSec === null || updatedAgoSec < 5
+      ? 'now'
+      : updatedAgoSec < 60
+        ? `${updatedAgoSec}s`
+        : `${Math.floor(updatedAgoSec / 60)}m`;
 
   return (
     <main className="app-shell">
@@ -1177,31 +1181,9 @@ export function App() {
         onSelectSavedPin={handleSelectSavedPin}
       />
 
-      {/* Top Header Bar: Brand + Desktop 2-Tab Switcher + Map Controls */}
+      {/* Top Header Bar: Desktop 2-Tab Switcher + Quick Map Search */}
       <header className="top-nav">
         <div className="top-nav-left">
-          <div className="brand-pill">
-            <div className="brand-mark" aria-hidden="true">
-              M
-            </div>
-            <div className="brand-meta">
-              <h1 className="brand-title">mta.davidrayfu.com</h1>
-              <div className="brand-subtitle">
-                <span className={`live-dot ${updatedAgoSec && updatedAgoSec > 45 ? 'stale' : ''}`} />
-                {liveData ? (
-                  <span>
-                    {visibleTrainCount} live trains &middot;{' '}
-                    {updatedAgoSec !== null && updatedAgoSec < 3
-                      ? 'just now'
-                      : `${updatedAgoSec ?? 0}s ago`}
-                  </span>
-                ) : (
-                  <span>Connecting to MTA&hellip;</span>
-                )}
-              </div>
-            </div>
-          </div>
-
           {/* Desktop 2-Tab Navigation */}
           <nav className="desktop-tab-bar" aria-label="Main views">
             <button
@@ -1235,216 +1217,219 @@ export function App() {
           </nav>
         </div>
 
-        {/* Right Controls: Quick Map Search, Line Filter, Refresh */}
-        <div className="map-controls-row">
-          {activeView === 'map' && (
-            <>
-              <div className="map-search-wrap">
-                <Search size={15} className="search-icon" />
-                <input
-                  id="map-search-input"
-                  type="text"
-                  className="map-search-input"
-                  placeholder="Search station, address, or place..."
-                  value={mapSearchQuery}
-                  onChange={(e) => setMapSearchQuery(e.target.value)}
-                  autoComplete="off"
-                />
-                {mapSearchQuery && (
-                  <button
-                    type="button"
-                    className="search-clear"
-                    onClick={() => setMapSearchQuery('')}
-                    aria-label="Clear search"
-                  >
-                    <X size={14} />
-                  </button>
-                )}
+        {/* Right Controls: Quick Map Search */}
+        {activeView === 'map' && (
+          <div className="map-controls-row">
+            <div className="map-search-wrap">
+              <Search size={15} className="search-icon" />
+              <input
+                id="map-search-input"
+                type="text"
+                className="map-search-input"
+                placeholder="Search station, address, or place..."
+                value={mapSearchQuery}
+                onChange={(e) => setMapSearchQuery(e.target.value)}
+                autoComplete="off"
+              />
+              {mapSearchQuery && (
+                <button
+                  type="button"
+                  className="search-clear"
+                  onClick={() => setMapSearchQuery('')}
+                  aria-label="Clear search"
+                >
+                  <X size={14} />
+                </button>
+              )}
 
-                {mapSearchQuery.trim() && (
-                  <div className="map-search-dropdown" id="map-search-dropdown">
-                    {mapSearchResults.length > 0 && (
+              {mapSearchQuery.trim() && (
+                <div className="map-search-dropdown" id="map-search-dropdown">
+                  {mapSearchResults.length > 0 && (
+                    <>
+                      {(mapPlaceResults.length > 0 || mapPlacesLoading) && (
+                        <div className="search-section-label">Subway &amp; PATH Stations</div>
+                      )}
+                      {mapSearchResults.map((st) => (
+                        <button
+                          key={st.id}
+                          type="button"
+                          className="search-result-row"
+                          onClick={() => handleSelectStation(st.id)}
+                        >
+                          <div style={{ minWidth: 0 }}>
+                            <div style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--ink-primary)' }}>
+                              {st.name}
+                            </div>
+                            <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
+                              {st.borough}
+                            </div>
+                          </div>
+                          <div className="station-card-bullets" style={{ justifyContent: 'flex-end' }}>
+                            {st.routes.slice(0, 6).map((r) => (
+                              <RouteBullet key={r} routeId={r} size="sm" />
+                            ))}
+                          </div>
+                        </button>
+                      ))}
+                    </>
+                  )}
+
+                  {mapSearchQuery.trim().length >= 2 &&
+                    (mapPlacesLoading || mapPlaceResults.length > 0) && (
                       <>
-                        {(mapPlaceResults.length > 0 || mapPlacesLoading) && (
-                          <div className="search-section-label">Subway &amp; PATH Stations</div>
-                        )}
-                        {mapSearchResults.map((st) => (
+                        <div className="search-section-label">
+                          Addresses &amp; Places{mapPlacesLoading ? ' · Searching…' : ''}
+                        </div>
+                        {mapPlaceResults.map((place) => (
                           <button
-                            key={st.id}
+                            key={place.id}
                             type="button"
                             className="search-result-row"
-                            onClick={() => handleSelectStation(st.id)}
+                            onClick={() => {
+                              handleSelectPin({
+                                lat: place.lat,
+                                lon: place.lon,
+                                label: place.name,
+                              });
+                              setMapSearchQuery('');
+                            }}
                           >
-                            <div style={{ minWidth: 0 }}>
-                              <div style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--ink-primary)' }}>
-                                {st.name}
-                              </div>
-                              <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
-                                {st.borough}
+                            <div className="place-result-left">
+                              <span className="place-result-icon" aria-hidden="true">
+                                <MapPin size={13} />
+                              </span>
+                              <div style={{ minWidth: 0 }}>
+                                <div style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--ink-primary)' }}>
+                                  {place.name}
+                                </div>
+                                <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
+                                  {place.subtitle}
+                                </div>
                               </div>
                             </div>
-                            <div className="station-card-bullets" style={{ justifyContent: 'flex-end' }}>
-                              {st.routes.slice(0, 6).map((r) => (
-                                <RouteBullet key={r} routeId={r} size="sm" />
-                              ))}
-                            </div>
+                            {place.category && (
+                              <span className="place-result-cat">{place.category}</span>
+                            )}
                           </button>
                         ))}
                       </>
                     )}
 
-                    {mapSearchQuery.trim().length >= 2 &&
-                      (mapPlacesLoading || mapPlaceResults.length > 0) && (
-                        <>
-                          <div className="search-section-label">
-                            Addresses &amp; Places{mapPlacesLoading ? ' · Searching…' : ''}
-                          </div>
-                          {mapPlaceResults.map((place) => (
-                            <button
-                              key={place.id}
-                              type="button"
-                              className="search-result-row"
-                              onClick={() => {
-                                handleSelectPin({
-                                  lat: place.lat,
-                                  lon: place.lon,
-                                  label: place.name,
-                                });
-                                setMapSearchQuery('');
-                              }}
-                            >
-                              <div className="place-result-left">
-                                <span className="place-result-icon" aria-hidden="true">
-                                  <MapPin size={13} />
-                                </span>
-                                <div style={{ minWidth: 0 }}>
-                                  <div style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--ink-primary)' }}>
-                                    {place.name}
-                                  </div>
-                                  <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
-                                    {place.subtitle}
-                                  </div>
-                                </div>
-                              </div>
-                              {place.category && (
-                                <span className="place-result-cat">{place.category}</span>
-                              )}
-                            </button>
-                          ))}
-                        </>
-                      )}
-
-                    {mapSearchResults.length === 0 &&
-                      !mapPlacesLoading &&
-                      mapPlaceResults.length === 0 && (
-                        <div style={{ padding: '12px', fontSize: 13, color: 'var(--ink-muted)' }}>
-                          No stations or places found
-                        </div>
-                      )}
-                  </div>
-                )}
-              </div>
-
-              <button
-                id="btn-line-filter"
-                type="button"
-                className={`filter-toggle-btn ${activeLineFilter.length > 0 || lineFilterOpen ? 'active' : ''}`}
-                onClick={() => setLineFilterOpen((o) => !o)}
-                aria-expanded={lineFilterOpen}
-              >
-                {activeLineFilter.length > 0 ? (
-                  <>
-                    <span className="filter-toggle-bullets">
-                      {activeLineFilter.slice(0, 3).map((rid) => (
-                        <RouteBullet key={rid} routeId={rid} size="sm" />
-                      ))}
-                      {activeLineFilter.length > 3 && (
-                        <span className="filter-toggle-extra">+{activeLineFilter.length - 3}</span>
-                      )}
-                    </span>
-                    {activeLineFilter.length === 1 && <span>Line</span>}
-                  </>
-                ) : (
-                  <>
-                    <Filter size={15} />
-                    <span>Lines</span>
-                  </>
-                )}
-              </button>
-
-              {lineFilterOpen && (
-                <div className="line-filter-popover" id="line-filter-popover">
-                  <div className="section-head">
-                    <h2 className="section-label">
-                      Filter Live Map by Lines
-                      {activeLineFilter.length > 0 ? ` (${activeLineFilter.length})` : ''}
-                    </h2>
-                    <div className="line-filter-popover-actions">
-                      {activeLineFilter.length > 0 && (
-                        <button
-                          id="btn-clear-line-filter"
-                          type="button"
-                          className="section-action"
-                          onClick={() => setActiveLineFilter([])}
-                        >
-                          Show all
-                        </button>
-                      )}
-                      <button
-                        id="btn-close-line-filter"
-                        type="button"
-                        className="section-action"
-                        onClick={() => setLineFilterOpen(false)}
-                      >
-                        Done
-                      </button>
-                    </div>
-                  </div>
-                  <div className="line-filter-grid" role="group" aria-label="Filter subway lines">
-                    {FILTER_ROUTES.map((rid) => {
-                      const selected = activeLineFilter.includes(rid);
-                      const dimmed = activeLineFilter.length > 0 && !selected;
-                      return (
-                        <button
-                          key={rid}
-                          type="button"
-                          className={`line-chip-bullet ${selected ? 'selected' : ''} ${
-                            dimmed ? 'dimmed' : ''
-                          }`}
-                          onClick={() => handleToggleLineFilter(rid)}
-                          aria-pressed={selected}
-                          title={`Toggle ${rid === 'GS' ? 'Shuttle' : rid} line filter`}
-                        >
-                          <RouteBullet routeId={rid} size="md" />
-                        </button>
-                      );
-                    })}
-                  </div>
+                  {mapSearchResults.length === 0 &&
+                    !mapPlacesLoading &&
+                    mapPlaceResults.length === 0 && (
+                      <div style={{ padding: '12px', fontSize: 13, color: 'var(--ink-muted)' }}>
+                        No stations or places found
+                      </div>
+                    )}
                 </div>
               )}
-            </>
-          )}
-
-          <button
-            id="btn-refresh-live"
-            type="button"
-            className={`icon-btn round ${isRefreshing ? 'spinning' : ''}`}
-            onClick={() => void fetchLive(true)}
-            title="Refresh live MTA data"
-            aria-label="Refresh live MTA data"
-          >
-            <RefreshCw size={16} />
-          </button>
-        </div>
+            </div>
+          </div>
+        )}
       </header>
 
-      {/* Map Floating Action Controls (Visible on Map View) */}
+      {/* Map Floating Action Controls (Bottom-Right Stack: Refresh+Age, Filter, Locate, Reorient North) */}
       {activeView === 'map' && (
         <div
           className={`map-fab-stack ${
             isMobileViewport && activeNavigation && navMapPreview ? 'above-nav-bar' : ''
           }`}
         >
+          {lineFilterOpen && (
+            <div className="line-filter-popover fab-popover" id="line-filter-popover">
+              <div className="section-head">
+                <h2 className="section-label">
+                  Filter Live Map by Lines
+                  {activeLineFilter.length > 0 ? ` (${activeLineFilter.length})` : ''}
+                </h2>
+                <div className="line-filter-popover-actions">
+                  {activeLineFilter.length > 0 && (
+                    <button
+                      id="btn-clear-line-filter"
+                      type="button"
+                      className="section-action"
+                      onClick={() => setActiveLineFilter([])}
+                    >
+                      Show all
+                    </button>
+                  )}
+                  <button
+                    id="btn-close-line-filter"
+                    type="button"
+                    className="section-action"
+                    onClick={() => setLineFilterOpen(false)}
+                  >
+                    Done
+                  </button>
+                </div>
+              </div>
+              <div className="line-filter-grid" role="group" aria-label="Filter subway lines">
+                {FILTER_ROUTES.map((rid) => {
+                  const selected = activeLineFilter.includes(rid);
+                  const dimmed = activeLineFilter.length > 0 && !selected;
+                  return (
+                    <button
+                      key={rid}
+                      type="button"
+                      className={`line-chip-bullet ${selected ? 'selected' : ''} ${
+                        dimmed ? 'dimmed' : ''
+                      }`}
+                      onClick={() => handleToggleLineFilter(rid)}
+                      aria-pressed={selected}
+                      title={`Toggle ${rid === 'GS' ? 'Shuttle' : rid} line filter`}
+                    >
+                      <RouteBullet routeId={rid} size="md" />
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          <button
+            id="btn-refresh-live"
+            type="button"
+            className={`map-fab refresh-fab ${isRefreshing ? 'spinning' : ''} ${
+              isFeedStale ? 'stale' : ''
+            }`}
+            onClick={() => void fetchLive(true)}
+            title={
+              liveData
+                ? `Refresh live data (updated ${
+                    updatedAgoSec !== null && updatedAgoSec < 3
+                      ? 'just now'
+                      : `${updatedAgoSec ?? 0}s ago`
+                  })`
+                : 'Connecting to MTA…'
+            }
+            aria-label={`Refresh live data (${refreshAgeLabel})`}
+          >
+            <RefreshCw size={14} />
+            <span className="map-fab-age">{refreshAgeLabel}</span>
+          </button>
+
+          <button
+            id="btn-line-filter"
+            type="button"
+            className={`map-fab filter-fab ${
+              activeLineFilter.length > 0 || lineFilterOpen ? 'filter-active' : ''
+            }`}
+            onClick={() => setLineFilterOpen((o) => !o)}
+            aria-expanded={lineFilterOpen}
+            title={
+              activeLineFilter.length > 0
+                ? `Filtering ${activeLineFilter.join(', ')} — tap to edit`
+                : 'Filter subway & PATH lines'
+            }
+            aria-label="Filter subway and PATH lines"
+          >
+            <Filter size={18} />
+            {activeLineFilter.length > 0 && (
+              <span className="map-fab-badge">{activeLineFilter.length}</span>
+            )}
+          </button>
+
           <button
             id="btn-locate-me"
             type="button"
@@ -1461,10 +1446,17 @@ export function App() {
             type="button"
             className="map-fab"
             onClick={() =>
-              setFlyRequest({ lat: 40.742, lon: -73.9845, zoom: 12.2, nonce: Date.now() })
+              setFlyRequest({
+                lat: 40.742,
+                lon: -73.9845,
+                zoom: 12.2,
+                bearing: 0,
+                pitch: 0,
+                nonce: Date.now(),
+              })
             }
-            title="Reset map to New York City"
-            aria-label="Reset map to New York City"
+            title="Reorient north & reset map to New York City"
+            aria-label="Reorient north and reset map to New York City"
           >
             <Compass size={19} />
           </button>

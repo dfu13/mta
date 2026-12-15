@@ -36,7 +36,14 @@ interface SubwayMapProps {
   favoriteIds: Set<string>;
   activeLineFilter: readonly string[];
   userLocation: UserLocation | null;
-  flyRequest: { lat: number; lon: number; zoom?: number; nonce: number } | null;
+  flyRequest: {
+    lat: number;
+    lon: number;
+    zoom?: number;
+    bearing?: number;
+    pitch?: number;
+    nonce: number;
+  } | null;
   onSelectStation: (stationId: string) => void;
   onSelectTrain: (train: LiveTrain | null) => void;
   onDropPin?: (coords: { lat: number; lon: number }) => void;
@@ -506,7 +513,7 @@ export function SubwayMap({
         [-74.38, 40.44],
         [-73.58, 40.99],
       ],
-      attributionControl: { compact: true },
+      attributionControl: false,
     });
 
     map.on('load', () => {
@@ -1408,6 +1415,8 @@ export function SubwayMap({
     mapRef.current.flyTo({
       center: [flyRequest.lon, flyRequest.lat],
       zoom: flyRequest.zoom ?? Math.max(mapRef.current.getZoom(), 14.2),
+      ...(flyRequest.bearing !== undefined ? { bearing: flyRequest.bearing } : {}),
+      ...(flyRequest.pitch !== undefined ? { pitch: flyRequest.pitch } : {}),
       padding:
         isDesktop && (selectedStationId || droppedPin || activeRoute)
           ? { left: 420, right: 32, top: 80, bottom: 32 }
