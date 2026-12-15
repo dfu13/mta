@@ -97,15 +97,21 @@ export function StopView({
   onRequestLocation,
   onUseMidtownDemo,
 }: StopViewProps) {
-  const [routeFilter, setRouteFilter] = useState<string | null>(null);
+  const [routeFilter, setRouteFilter] = useState<string[]>([]);
   const [alertsExpanded, setAlertsExpanded] = useState(false);
   const [directionsExpanded, setDirectionsExpanded] = useState(true);
 
   useEffect(() => {
-    setRouteFilter(null);
+    setRouteFilter([]);
     setAlertsExpanded(false);
     setDirectionsExpanded(true);
   }, [station.id]);
+
+  const toggleRouteFilter = (rid: string) => {
+    setRouteFilter((prev) =>
+      prev.includes(rid) ? prev.filter((id) => id !== rid) : [...prev, rid]
+    );
+  };
 
   const data = useMemo(() => {
     if (!liveData) return null;
@@ -152,7 +158,8 @@ export function StopView({
   );
   const allStationRoutesSuspended =
     station.routes.length > 0 && station.routes.every((r) => suspendedSet.has(r));
-  const filteredRouteSuspended = routeFilter !== null && suspendedSet.has(routeFilter);
+  const filteredRouteSuspended =
+    routeFilter.length > 0 && routeFilter.every((rid) => suspendedSet.has(rid));
 
   const distanceText = useMemo(() => {
     if (walkEstimate) {
@@ -167,21 +174,25 @@ export function StopView({
 
   const isPathStation = station.id.startsWith('PATH_');
 
+  const arrivalMatchesFilter = (routeId: string, filter: string): boolean => {
+    if (routeId === filter) return true;
+    if (filter === 'PATH' && routeId.startsWith('PATH')) return true;
+    if ((filter === 'PATH_BLU' || filter === 'PATH_YEL') && routeId === 'PATH_BLU_YEL') {
+      return true;
+    }
+    if (filter === '6' && routeId === '6X') return true;
+    if (filter === '7' && routeId === '7X') return true;
+    if (filter === 'F' && routeId === 'FX') return true;
+    return false;
+  };
+
   const filterArrivals = (items: ArrivalItem[]) => {
     const nowSec = Math.floor(nowMs / 1000);
     return items
       .filter((item) => item.arrivalTime >= nowSec - 25)
       .filter((item) => {
-        if (!routeFilter) return true;
-        if (item.routeId === routeFilter) return true;
-        if (routeFilter === 'PATH' && item.routeId.startsWith('PATH')) return true;
-        if ((routeFilter === 'PATH_BLU' || routeFilter === 'PATH_YEL') && item.routeId === 'PATH_BLU_YEL') {
-          return true;
-        }
-        if (routeFilter === '6' && item.routeId === '6X') return true;
-        if (routeFilter === '7' && item.routeId === '7X') return true;
-        if (routeFilter === 'F' && item.routeId === 'FX') return true;
-        return false;
+        if (routeFilter.length === 0) return true;
+        return routeFilter.some((f) => arrivalMatchesFilter(item.routeId, f));
       })
       .slice(0, 10);
   };
@@ -345,25 +356,26 @@ export function StopView({
 
         <div className="stop-view-route-filter" role="group" aria-label="Filter arrivals by line">
           {station.routes.map((rid) => {
-            const active = routeFilter === rid;
-            const dimmed = routeFilter !== null && !active;
+            const active = routeFilter.includes(rid);
+            const dimmed = routeFilter.length > 0 && !active;
             return (
               <button
                 key={rid}
                 type="button"
                 className={`stop-route-toggle ${active ? 'active' : ''} ${dimmed ? 'dimmed' : ''}`}
-                onClick={() => setRouteFilter(active ? null : rid)}
-                title={active ? 'Show all lines' : `Filter to ${rid} train`}
+                onClick={() => toggleRouteFilter(rid)}
+                aria-pressed={active}
+                title={active ? `Remove ${rid} train filter` : `Filter to ${rid} train`}
               >
                 <RouteBullet routeId={rid} size="md" />
               </button>
             );
           })}
-          {routeFilter && (
+          {routeFilter.length > 0 && (
             <button
               type="button"
               className="section-action"
-              onClick={() => setRouteFilter(null)}
+              onClick={() => setRouteFilter([])}
             >
               All lines
             </button>
@@ -469,7 +481,9 @@ export function StopView({
             ) : northbound.length === 0 ? (
               <div className="empty-arrivals">
                 {filteredRouteSuspended
-                  ? 'Service suspended on this line — see alert above'
+                  ? routeFilter.length > 1
+                    ? 'Service suspended on selected lines — see alert above'
+                    : 'Service suspended on this line — see alert above'
                   : isPathStation && allStationRoutesSuspended
                     ? 'PATH service currently suspended — see alert above'
                     : isPathStation
@@ -555,7 +569,9 @@ export function StopView({
             ) : southbound.length === 0 ? (
               <div className="empty-arrivals">
                 {filteredRouteSuspended
-                  ? 'Service suspended on this line — see alert above'
+                  ? routeFilter.length > 1
+                    ? 'Service suspended on selected lines — see alert above'
+                    : 'Service suspended on this line — see alert above'
                   : isPathStation && allStationRoutesSuspended
                     ? 'PATH service currently suspended — see alert above'
                     : isPathStation
