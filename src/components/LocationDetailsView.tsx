@@ -3,11 +3,12 @@ import {
   AlertTriangle,
   ArrowDown,
   ArrowUp,
+  Bookmark,
   ChevronDown,
   ChevronRight,
   ChevronUp,
   MapPin,
-  Route,
+  Navigation,
   Star,
 } from 'lucide-react';
 import type {
@@ -48,7 +49,6 @@ interface LocationDetailsViewProps {
   allStationsById: Map<string, Station>;
   transferWalkSec?: Record<string, number>;
   liveData: LiveClientSnapshot | null;
-  isRefreshing?: boolean;
   isFavorite: boolean;
   savedDestinations: SavedDestination[];
   routeToLocation: DestinationRouteResult | null;
@@ -56,15 +56,7 @@ interface LocationDetailsViewProps {
   hasNycLocation: boolean;
   userLocation: UserLocation | null;
   nowMs: number;
-  backLabel?: string;
-  showViewOnMap?: boolean;
-  onBack?: () => void;
-  onViewOnMap?: () => void;
-  onRefresh?: () => void;
-  onToggleFavorite: (stationId: string) => void;
-  onAddStationDestination: (stationId: string) => void;
-  onSavePinDestination: (pin: PinnedLocation) => void;
-  onEditDestination: (destination: SavedDestination) => void;
+  onOpenFavoriteModal: (editingDestination?: SavedDestination | null) => void;
   onSelectStation: (stationId: string) => void;
   onSelectTrain: (train: LiveTrain) => void;
   onSelectRouteOption: (
@@ -110,10 +102,7 @@ export function LocationDetailsView({
   hasNycLocation,
   userLocation,
   nowMs,
-  onToggleFavorite,
-  onAddStationDestination,
-  onSavePinDestination,
-  onEditDestination,
+  onOpenFavoriteModal,
   onSelectStation,
   onSelectTrain,
   onSelectRouteOption,
@@ -409,71 +398,56 @@ export function LocationDetailsView({
           </div>
 
           <div className="header-actions">
-            {station ? (
-              <>
-                <button
-                  id="btn-set-destination"
-                  type="button"
-                  className={`icon-btn ${primarySaved ? 'is-dest' : ''}`}
-                  onClick={() =>
-                    primarySaved
-                      ? onEditDestination(primarySaved)
-                      : onAddStationDestination(station.id)
-                  }
-                  title={
-                    primarySaved
-                      ? `Edit ${primarySaved.label} destination`
-                      : 'Save as destination'
-                  }
-                  aria-label={
-                    primarySaved
-                      ? `Edit ${primarySaved.label} destination`
-                      : 'Save as destination'
-                  }
-                >
-                  <MapPin size={15} />
-                </button>
-
-                <button
-                  id="btn-toggle-favorite"
-                  type="button"
-                  className={`favorite-pill-btn ${isFavorite ? 'is-fav' : ''}`}
-                  onClick={() => onToggleFavorite(station.id)}
-                  aria-pressed={isFavorite}
-                >
-                  <Star size={14} fill={isFavorite ? 'currentColor' : 'none'} />
-                  <span>{isFavorite ? 'Saved' : 'Save'}</span>
-                </button>
-              </>
-            ) : (
-              <button
-                id="btn-set-destination"
-                type="button"
-                className={`favorite-pill-btn ${primarySaved ? 'is-dest-pill' : ''}`}
-                onClick={() =>
-                  primarySaved ? onEditDestination(primarySaved) : onSavePinDestination(pin!)
+            <button
+              id="btn-location-favorite"
+              type="button"
+              className={`favorite-pill-btn ${
+                (station ? isFavorite : false) || savedDestinations.length > 0 ? 'is-fav' : ''
+              }`}
+              onClick={() => onOpenFavoriteModal(primarySaved)}
+              aria-pressed={(station ? isFavorite : false) || savedDestinations.length > 0}
+              title={
+                (station ? isFavorite : false) || savedDestinations.length > 0
+                  ? 'Edit favorite'
+                  : 'Add to favorites'
+              }
+            >
+              <Star
+                size={14}
+                fill={
+                  (station ? isFavorite : false) || savedDestinations.length > 0
+                    ? 'currentColor'
+                    : 'none'
                 }
-                title={
-                  primarySaved
-                    ? `Edit ${primarySaved.label} destination`
-                    : 'Save location as destination'
-                }
-              >
-                <MapPin size={14} />
-                <span>{primarySaved ? primarySaved.label : 'Save destination'}</span>
-              </button>
-            )}
+              />
+              <span>
+                {(station ? isFavorite : false) || savedDestinations.length > 0
+                  ? 'Favorited'
+                  : 'Favorite'}
+              </span>
+            </button>
           </div>
         </div>
 
-        {savedDestinations.length > 0 && (
+        {((station && isFavorite) || savedDestinations.length > 0) && (
           <div className="stop-dest-chips">
+            {station && isFavorite && (
+              <button
+                type="button"
+                className="stop-dest-chip is-station-chip"
+                onClick={() => onOpenFavoriteModal(primarySaved)}
+                title="Edit saved station"
+              >
+                <Bookmark size={12} fill="currentColor" />
+                <span className="stop-dest-chip-label">Saved station</span>
+              </button>
+            )}
             {savedDestinations.map((dest) => (
               <button
                 key={dest.id}
                 type="button"
                 className="stop-dest-chip"
-                onClick={() => onEditDestination(dest)}
+                onClick={() => onOpenFavoriteModal(dest)}
                 title="Edit destination schedule"
               >
                 <DestinationIconGlyph icon={dest.icon} size={12} />
@@ -567,7 +541,7 @@ export function LocationDetailsView({
               aria-expanded={directionsExpanded}
             >
               <span className="direction-title">
-                <Route size={13} />
+                <Navigation size={13} />
                 <span>How to get here</span>
               </span>
               <span className="get-here-toggle-right">

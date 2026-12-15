@@ -8,12 +8,12 @@ import {
 } from 'react';
 import {
   ArrowLeft,
+  Bookmark,
   Compass,
   LocateFixed,
   MapPin,
   Navigation,
   Pencil,
-  Plus,
   RefreshCw,
   Search,
   Star,
@@ -49,7 +49,7 @@ import { SubwayMap, type UserLocation } from './components/SubwayMap';
 import { LocationDetailsView, type LocationTarget } from './components/LocationDetailsView';
 import { StationCard } from './components/StationCard';
 import { DestinationCard } from './components/DestinationCard';
-import { DestinationModal } from './components/DestinationModal';
+import { FavoriteModal, type FavoriteModalTarget } from './components/FavoriteModal';
 import { DestinationIconGlyph } from './components/DestinationIconGlyph';
 import { RouteBullet } from './components/RouteBullet';
 import { RouteNavigationView } from './components/RouteNavigationView';
@@ -176,10 +176,9 @@ export function App() {
   const [favoriteIdsList, setFavoriteIdsList] = useState<string[]>(() => loadFavorites());
   const [destinations, setDestinations] = useState<SavedDestination[]>(() => loadDestinations());
   const [manageDestinationsOpen, setManageDestinationsOpen] = useState(false);
-  const [destModalState, setDestModalState] = useState<{
-    editing: SavedDestination | null;
-    initialStationId?: string | null;
-    initialPin?: PinnedLocation | null;
+  const [favoriteModalState, setFavoriteModalState] = useState<{
+    target: FavoriteModalTarget;
+    editingDestination: SavedDestination | null;
   } | null>(null);
   const [userLocation, setUserLocation] = useState<UserLocation | null>(null);
   const [geoState, setGeoState] = useState<'idle' | 'locating' | 'granted' | 'denied' | 'outside'>('idle');
@@ -454,21 +453,6 @@ export function App() {
     setDroppedPin(null);
   }, []);
 
-  const handleViewPinOnMap = useCallback(() => {
-    if (!droppedPin) return;
-    setSavedWindowOpen(false);
-    if (isMobileViewport) {
-      setActiveNavigation(null);
-      setDroppedPin(null);
-    }
-    setFlyRequest({
-      lat: droppedPin.lat,
-      lon: droppedPin.lon,
-      zoom: 15.2,
-      nonce: Date.now(),
-    });
-  }, [droppedPin, isMobileViewport]);
-
   const handleBackFromStop = useCallback(() => {
     setSavedWindowOpen(false);
     setActiveNavigation(null);
@@ -543,24 +527,6 @@ export function App() {
     setSavedWindowOpen(true);
   }, [savedWindowOpen]);
 
-  const handleViewSelectedOnMap = useCallback(() => {
-    if (!selectedStation) return;
-    setSavedWindowOpen(false);
-    if (isMobileViewport) {
-      setActiveNavigation(null);
-      setSelectedStationId(null);
-      if (window.location.pathname !== '/') {
-        window.history.pushState({}, '', '/');
-      }
-    }
-    setFlyRequest({
-      lat: selectedStation.lat,
-      lon: selectedStation.lon,
-      zoom: 15.2,
-      nonce: Date.now(),
-    });
-  }, [selectedStation, isMobileViewport]);
-
   const handleToggleFavorite = useCallback(
     (rawId: string) => {
       const stationId = resolveStationId(rawId);
@@ -571,32 +537,60 @@ export function App() {
     [resolveStationId]
   );
 
-  const handleOpenAddDestination = useCallback((initialStationId?: string | null) => {
-    setDestModalState({
-      editing: null,
-      initialStationId: initialStationId ?? null,
-      initialPin: null,
-    });
-  }, []);
+  const handleSetStationSaved = useCallback(
+    (rawId: string, saved: boolean) => {
+      const stationId = resolveStationId(rawId);
+      setFavoriteIdsList((prev) => {
+        const exists = prev.includes(stationId);
+        if (saved && !exists) return [stationId, ...prev];
+        if (!saved && exists) return prev.filter((id) => id !== stationId);
+        return prev;
+      });
+    },
+    [resolveStationId]
+  );
 
-  const handleOpenSavePinDestination = useCallback((pin: PinnedLocation) => {
-    setDestModalState({
-      editing: null,
-      initialStationId: null,
-      initialPin: pin,
-    });
-  }, []);
+  const handleOpenFavoriteForLocation = useCallback(
+    (editingDestination?: SavedDestination | null) => {
+      if (selectedStation) {
+        setFavoriteModalState({
+          target: { kind: 'station', station: selectedStation },
+          editingDestination: editingDestination ?? null,
+        });
+      } else if (droppedPin) {
+        setFavoriteModalState({
+          target: { kind: 'pin', pin: droppedPin },
+          editingDestination: editingDestination ?? null,
+        });
+      }
+    },
+    [selectedStation, droppedPin]
+  );
 
-  const handleOpenEditDestination = useCallback((destination: SavedDestination) => {
-    setDestModalState({ editing: destination });
-  }, []);
+  const handleOpenEditDestination = useCallback(
+    (destination: SavedDestination) => {
+      if (destination.pin) {
+        setFavoriteModalState({
+          target: { kind: 'pin', pin: destination.pin },
+          editingDestination: destination,
+        });
+        return;
+      }
+      const station = stationById.get(resolveStationId(destination.stationId));
+      if (!station) return;
+      setFavoriteModalState({
+        target: { kind: 'station', station },
+        editingDestination: destination,
+      });
+    },
+    [stationById, resolveStationId]
+  );
 
   const handleSaveDestination = useCallback((saved: SavedDestination) => {
     setDestinations((prev) => {
       const exists = prev.some((d) => d.id === saved.id);
       return exists ? prev.map((d) => (d.id === saved.id ? saved : d)) : [saved, ...prev];
     });
-    setDestModalState(null);
   }, []);
 
   const handleDeleteDestination = useCallback((id: string) => {
@@ -605,7 +599,6 @@ export function App() {
       if (next.length === 0) setManageDestinationsOpen(false);
       return next;
     });
-    setDestModalState(null);
   }, []);
 
   const handleLocateFab = useCallback(() => {
@@ -794,14 +787,6 @@ export function App() {
     }
     return map;
   }, [userLocation, staticData, originCellKey, routedWalksState, straightDistanceByStation]);
-
-  const distanceByStation = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const [id, walk] of walkByStation.entries()) {
-      map.set(id, walk.distanceMiles);
-    }
-    return map;
-  }, [walkByStation]);
 
   const filterStationsByQuery = useCallback(
     (query: string, limit: number) => {
@@ -1631,15 +1616,6 @@ export function App() {
                             {manageDestinationsOpen ? 'Done' : `Manage (${destinations.length})`}
                           </button>
                         )}
-                        <button
-                          id="btn-add-destination"
-                          type="button"
-                          className="section-add-btn"
-                          onClick={() => handleOpenAddDestination(null)}
-                        >
-                          <Plus size={13} />
-                          <span>Add</span>
-                        </button>
                       </div>
                     </div>
 
@@ -1680,7 +1656,7 @@ export function App() {
                                 className="dest-edit-btn"
                                 onClick={() => handleOpenEditDestination(dest)}
                                 aria-label={`Edit ${dest.label}`}
-                                title="Edit destination"
+                                title="Edit favorite"
                               >
                                 <Pencil size={14} />
                               </button>
@@ -1693,20 +1669,12 @@ export function App() {
                     {destinations.length === 0 ? (
                       <div className="empty-card">
                         <div className="empty-card-icon">
-                          <MapPin size={18} />
+                          <Navigation size={17} />
                         </div>
                         <div className="empty-card-body">
                           <span>
-                            Save stations or press &amp; hold anywhere on the map to pin places like Home or Work with a schedule.
+                            No saved destinations yet. Tap the star on any station or pinned location to save it as a destination with a schedule.
                           </span>
-                          <button
-                            id="btn-empty-add-destination"
-                            type="button"
-                            className="section-action"
-                            onClick={() => handleOpenAddDestination(null)}
-                          >
-                            + Add destination
-                          </button>
                         </div>
                       </div>
                     ) : !hasNycLocation ? (
@@ -1757,7 +1725,7 @@ export function App() {
                     ) : (
                       <div className="empty-card">
                         <div className="empty-card-icon">
-                          <MapPin size={18} />
+                          <Navigation size={17} />
                         </div>
                         <div>
                           {activeAtHereDestinations.length > 0
@@ -1786,10 +1754,10 @@ export function App() {
                     {favoriteStations.length === 0 ? (
                       <div className="empty-card">
                         <div className="empty-card-icon">
-                          <Star size={18} />
+                          <Bookmark size={18} />
                         </div>
                         <div>
-                          No saved stations yet. Tap the star icon on any station below or on the map to pin your regular stations here.
+                          No saved stations yet. Tap the bookmark icon on any station below or tap the star on a station page to save it here.
                         </div>
                       </div>
                     ) : (
@@ -1915,7 +1883,6 @@ export function App() {
                 allStationsById={stationById}
                 transferWalkSec={staticData?.transferWalkSec}
                 liveData={liveData}
-                isRefreshing={isRefreshing}
                 isFavorite={
                   selectedLocation.kind === 'station'
                     ? favoriteIds.has(selectedLocation.station.id)
@@ -1937,21 +1904,7 @@ export function App() {
                 hasNycLocation={hasNycLocation}
                 userLocation={userLocation}
                 nowMs={nowMs}
-                backLabel="Map"
-                showViewOnMap={false}
-                onBack={
-                  selectedLocation.kind === 'station' ? handleBackFromStop : handleBackFromPin
-                }
-                onViewOnMap={
-                  selectedLocation.kind === 'station'
-                    ? handleViewSelectedOnMap
-                    : handleViewPinOnMap
-                }
-                onRefresh={() => void fetchLive(true)}
-                onToggleFavorite={handleToggleFavorite}
-                onAddStationDestination={handleOpenAddDestination}
-                onSavePinDestination={handleOpenSavePinDestination}
-                onEditDestination={handleOpenEditDestination}
+                onOpenFavoriteModal={handleOpenFavoriteForLocation}
                 onSelectStation={handleSelectStation}
                 onSelectTrain={handleSelectTrainFromStop}
                 onSelectRouteOption={handleSelectRouteOption}
@@ -1962,19 +1915,20 @@ export function App() {
           </aside>
         )}
 
-      {/* ADD / EDIT DESTINATION MODAL */}
-      {destModalState && staticData && (
-        <DestinationModal
-          stations={staticData.stations}
-          stationById={stationById}
-          distanceByStation={distanceByStation}
-          editing={destModalState.editing}
-          initialStationId={destModalState.initialStationId}
-          initialPin={destModalState.initialPin}
-          biasLocation={hasNycLocation ? userLocation : null}
-          onSave={handleSaveDestination}
-          onDelete={handleDeleteDestination}
-          onClose={() => setDestModalState(null)}
+      {/* ADD / EDIT FAVORITE MODAL */}
+      {favoriteModalState && (
+        <FavoriteModal
+          target={favoriteModalState.target}
+          isStationSaved={
+            favoriteModalState.target.kind === 'station'
+              ? favoriteIds.has(favoriteModalState.target.station.id)
+              : false
+          }
+          editingDestination={favoriteModalState.editingDestination}
+          onSetStationSaved={handleSetStationSaved}
+          onSaveDestination={handleSaveDestination}
+          onDeleteDestination={handleDeleteDestination}
+          onClose={() => setFavoriteModalState(null)}
         />
       )}
     </main>

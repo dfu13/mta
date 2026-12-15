@@ -1,4 +1,4 @@
-import { Star } from 'lucide-react';
+import { Bookmark } from 'lucide-react';
 import type { ArrivalItem, Station, WalkEstimate } from '../types';
 import { RouteBullet } from './RouteBullet';
 import { formatDistance, formatMinutesAway } from '../utils/transit';
@@ -67,14 +67,14 @@ export function StationCard({
         <button
           type="button"
           className={`fav-star-btn ${isFavorite ? 'is-fav' : ''}`}
-          aria-label={isFavorite ? `Remove ${station.name} from favorites` : `Favorite ${station.name}`}
+          aria-label={isFavorite ? `Remove ${station.name} from saved stations` : `Save ${station.name}`}
           aria-pressed={isFavorite}
           onClick={(e) => {
             e.stopPropagation();
             onToggleFavorite(station.id);
           }}
         >
-          <Star size={16} fill={isFavorite ? 'currentColor' : 'none'} />
+          <Bookmark size={16} fill={isFavorite ? 'currentColor' : 'none'} />
         </button>
       </div>
 
