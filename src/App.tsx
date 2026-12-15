@@ -1313,7 +1313,9 @@ export function App() {
       ? 'Open Favorites'
       : navMode === 'navigation'
         ? 'Back to location'
-        : 'Back to Map';
+        : navMode === 'location'
+          ? 'Close location'
+          : 'Back to Map';
 
   const titleBarLabel =
     navMode === 'favorites'
@@ -1367,6 +1369,8 @@ export function App() {
               <Star size={18} />
             ) : navMode === 'navigation' ? (
               <ArrowLeft size={18} />
+            ) : navMode === 'location' ? (
+              <X size={18} />
             ) : (
               <MapIcon size={18} />
             )}
