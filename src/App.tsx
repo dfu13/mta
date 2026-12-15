@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Compass,
-  Filter,
   List,
   LocateFixed,
   Map as MapIcon,
@@ -64,16 +63,15 @@ import {
   type DestinationOption,
 } from './utils/destinations';
 import {
-  FILTER_ROUTES,
   formatClockTime,
   haversineMiles,
   interpolateTrainPose,
   isWithinNycMetro,
-  routeMatchesFilter,
 } from './utils/transit';
 import { clusterStationExits, pickClosestCluster } from './utils/carBoarding';
 
 const FAVORITES_STORAGE_KEY = 'mta_davidrayfu_favorites_v1';
+const EMPTY_LINE_FILTER: readonly string[] = [];
 const FEATURED_HUB_IDS = ['127', 'A31', '132', '635', 'D17', '631', '229', '235'];
 const MIDTOWN_DEMO_LOC: UserLocation = {
   lat: 40.7505,
@@ -132,8 +130,6 @@ export function App() {
   const [isMobileViewport, setIsMobileViewport] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth <= 780 : false
   );
-  const [activeLineFilter, setActiveLineFilter] = useState<string[]>([]);
-  const [lineFilterOpen, setLineFilterOpen] = useState(false);
 
   useEffect(() => {
     const mq = window.matchMedia('(max-width: 780px)');
@@ -366,7 +362,6 @@ export function App() {
       setDroppedPin(null);
       setSelectedStationId(stationId);
       setSelectedTrainId(null);
-      setLineFilterOpen(false);
       setMapSearchQuery('');
       const nextUrl = `/stop/${encodeURIComponent(stationId)}`;
       if (window.location.pathname !== nextUrl) {
@@ -389,7 +384,6 @@ export function App() {
     setNavMapPreview(false);
     setSelectedStationId(null);
     setSelectedTrainId(null);
-    setLineFilterOpen(false);
     setMapSearchQuery('');
     setDroppedPin(initialPin);
     if (window.location.pathname !== '/') {
@@ -414,7 +408,6 @@ export function App() {
     setNavMapPreview(false);
     setSelectedStationId(null);
     setSelectedTrainId(null);
-    setLineFilterOpen(false);
     setDroppedPin(pin);
     if (window.location.pathname !== '/') {
       window.history.pushState({}, '', '/');
@@ -439,7 +432,6 @@ export function App() {
   const handleViewPinOnMap = useCallback(() => {
     if (!droppedPin) return;
     setActiveView('map');
-    setLineFilterOpen(false);
     if (isMobileViewport) {
       setNavMapPreview(false);
       setActiveNavigation(null);
@@ -466,7 +458,6 @@ export function App() {
   const handleSelectRouteOption = useCallback(
     (option: DestinationOption, destStation: Station, destinationLabel?: string) => {
       setSelectedTrainId(null);
-      setLineFilterOpen(false);
       setNavMapPreview(false);
       setActiveNavigation({ option, destStation, destinationLabel });
     },
@@ -490,7 +481,6 @@ export function App() {
 
   const handleViewNavigationOnMap = useCallback(() => {
     setActiveView('map');
-    setLineFilterOpen(false);
     if (isMobileViewport) {
       setNavMapPreview(true);
     }
@@ -499,7 +489,6 @@ export function App() {
 
   const handleSwitchTab = useCallback((view: 'map' | 'stops') => {
     setActiveView(view);
-    setLineFilterOpen(false);
     setNavMapPreview(false);
     setActiveNavigation(null);
     setSelectedStationId(null);
@@ -513,7 +502,6 @@ export function App() {
   const handleViewSelectedOnMap = useCallback(() => {
     if (!selectedStation) return;
     setActiveView('map');
-    setLineFilterOpen(false);
     if (isMobileViewport) {
       setNavMapPreview(false);
       setActiveNavigation(null);
@@ -529,12 +517,6 @@ export function App() {
       nonce: Date.now(),
     });
   }, [selectedStation, isMobileViewport]);
-
-  const handleToggleLineFilter = useCallback((rid: string) => {
-    setActiveLineFilter((prev) =>
-      prev.includes(rid) ? prev.filter((id) => id !== rid) : [...prev, rid]
-    );
-  }, []);
 
   const handleToggleFavorite = useCallback(
     (rawId: string) => {
@@ -617,7 +599,6 @@ export function App() {
       setNavMapPreview(false);
       setSelectedStationId(null);
       setDroppedPin(null);
-      setLineFilterOpen(false);
       if (window.location.pathname !== '/') {
         window.history.pushState({}, '', '/');
       }
@@ -634,10 +615,6 @@ export function App() {
       setNavMapPreview(false);
       setSelectedStationId(null);
       setDroppedPin(null);
-      setLineFilterOpen(false);
-      if (activeLineFilter.length > 0 && !routeMatchesFilter(train.routeId, activeLineFilter)) {
-        setActiveLineFilter([]);
-      }
       if (window.location.pathname !== '/') {
         window.history.pushState({}, '', '/');
       }
@@ -650,7 +627,7 @@ export function App() {
         nonce: Date.now(),
       });
     },
-    [activeLineFilter, staticData]
+    [staticData]
   );
 
   const selectedTrain = useMemo(() => {
@@ -1172,7 +1149,7 @@ export function App() {
         highlightedExit={highlightedExit}
         fitRouteNonce={fitRouteNonce}
         favoriteIds={favoriteIds}
-        activeLineFilter={activeLineFilter}
+        activeLineFilter={EMPTY_LINE_FILTER}
         userLocation={userLocation}
         flyRequest={flyRequest}
         onSelectStation={handleSelectStation}
@@ -1181,7 +1158,7 @@ export function App() {
         onSelectSavedPin={handleSelectSavedPin}
       />
 
-      {/* Top Header Bar: Top-Left Search + Desktop Tabs, Top-Right Filter & Refresh */}
+      {/* Top Header Bar: Top-Left Search + Desktop Tabs, Top-Right Refresh */}
       <header className="top-nav">
         <div className="top-nav-left">
           {activeView === 'map' && (
@@ -1325,30 +1302,9 @@ export function App() {
           </nav>
         </div>
 
-        {/* Top-Right Controls: Icon-Only Line Filter + Refresh with Staleness */}
+        {/* Top-Right Control: Refresh with Staleness */}
         {activeView === 'map' && (
           <div className="map-controls-row">
-            <button
-              id="btn-line-filter"
-              type="button"
-              className={`map-fab filter-fab ${
-                activeLineFilter.length > 0 || lineFilterOpen ? 'filter-active' : ''
-              }`}
-              onClick={() => setLineFilterOpen((o) => !o)}
-              aria-expanded={lineFilterOpen}
-              title={
-                activeLineFilter.length > 0
-                  ? `Filtering ${activeLineFilter.join(', ')} — tap to edit`
-                  : 'Filter subway & PATH lines'
-              }
-              aria-label="Filter subway and PATH lines"
-            >
-              <Filter size={18} />
-              {activeLineFilter.length > 0 && (
-                <span className="map-fab-badge">{activeLineFilter.length}</span>
-              )}
-            </button>
-
             <button
               id="btn-refresh-live"
               type="button"
@@ -1370,57 +1326,6 @@ export function App() {
               <RefreshCw size={14} />
               <span className="map-fab-age">{refreshAgeLabel}</span>
             </button>
-
-            {lineFilterOpen && (
-              <div className="line-filter-popover" id="line-filter-popover">
-                <div className="section-head">
-                  <h2 className="section-label">
-                    Filter Live Map by Lines
-                    {activeLineFilter.length > 0 ? ` (${activeLineFilter.length})` : ''}
-                  </h2>
-                  <div className="line-filter-popover-actions">
-                    {activeLineFilter.length > 0 && (
-                      <button
-                        id="btn-clear-line-filter"
-                        type="button"
-                        className="section-action"
-                        onClick={() => setActiveLineFilter([])}
-                      >
-                        Show all
-                      </button>
-                    )}
-                    <button
-                      id="btn-close-line-filter"
-                      type="button"
-                      className="section-action"
-                      onClick={() => setLineFilterOpen(false)}
-                    >
-                      Done
-                    </button>
-                  </div>
-                </div>
-                <div className="line-filter-grid" role="group" aria-label="Filter subway lines">
-                  {FILTER_ROUTES.map((rid) => {
-                    const selected = activeLineFilter.includes(rid);
-                    const dimmed = activeLineFilter.length > 0 && !selected;
-                    return (
-                      <button
-                        key={rid}
-                        type="button"
-                        className={`line-chip-bullet ${selected ? 'selected' : ''} ${
-                          dimmed ? 'dimmed' : ''
-                        }`}
-                        onClick={() => handleToggleLineFilter(rid)}
-                        aria-pressed={selected}
-                        title={`Toggle ${rid === 'GS' ? 'Shuttle' : rid} line filter`}
-                      >
-                        <RouteBullet routeId={rid} size="md" />
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
           </div>
         )}
       </header>
