@@ -1168,12 +1168,12 @@ export function App() {
         <div className="top-nav-left">
           {activeView === 'map' && (
             <div className="map-search-wrap">
-              <Search size={15} className="search-icon" />
+              <Search size={16} className="search-icon" />
               <input
                 id="map-search-input"
                 type="text"
                 className="map-search-input"
-                placeholder="Search station, address, or place..."
+                placeholder="Search stations, addresses, or places..."
                 value={mapSearchQuery}
                 onChange={(e) => setMapSearchQuery(e.target.value)}
                 autoComplete="off"
