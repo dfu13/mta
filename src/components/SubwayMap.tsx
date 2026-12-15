@@ -1003,7 +1003,7 @@ export function SubwayMap({
           .filter((v, i, arr) => v && arr.indexOf(v) === i)
           .join(' ');
 
-      // Hover handler: live trains > station logo/name > subway entrances (areas are visual-only)
+      // Hover handler: live trains > station logo/name (areas & entrances are visual-only)
       map.on('mousemove', (e) => {
         const trainHits = map.queryRenderedFeatures(e.point, {
           layers: ['live-trains-bullets'],
@@ -1053,29 +1053,6 @@ export function SubwayMap({
               </div>`
             )
             .addTo(map);
-          return;
-        }
-
-        const entranceHits = map.queryRenderedFeatures(e.point, {
-          layers: ['subway-entrances'],
-        });
-        if (entranceHits.length > 0) {
-          map.getCanvas().style.cursor = '';
-          const feat = entranceHits[0];
-          if (feat.geometry.type === 'Point') {
-            const coords = feat.geometry.coordinates as [number, number];
-            const label = String(feat.properties?.label || 'Subway Entrance');
-            const stName = String(feat.properties?.stationName || '');
-            hoverPopup
-              .setLngLat(coords)
-              .setHTML(
-                `<div style="font-family:'Plus Jakarta Sans',sans-serif;padding:2px 4px;">
-                  <div style="font-weight:700;font-size:12px;color:#111318;">${escapeHtml(label)}</div>
-                  ${stName ? `<div style="font-size:11px;color:#5a616e;margin-top:2px;">${escapeHtml(stName)}</div>` : ''}
-                </div>`
-              )
-              .addTo(map);
-          }
           return;
         }
 
