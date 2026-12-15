@@ -39,8 +39,7 @@ import {
 } from './services/walkingClient';
 import { usePlaceSearch } from './hooks/usePlaceSearch';
 import { SubwayMap, type UserLocation } from './components/SubwayMap';
-import { StopView } from './components/StopView';
-import { PinDestinationView } from './components/PinDestinationView';
+import { LocationDetailsView, type LocationTarget } from './components/LocationDetailsView';
 import { StationCard } from './components/StationCard';
 import { DestinationCard } from './components/DestinationCard';
 import { DestinationModal } from './components/DestinationModal';
@@ -986,6 +985,12 @@ export function App() {
     minuteBucket,
   ]);
 
+  const selectedLocation = useMemo<LocationTarget | null>(() => {
+    if (selectedStation) return { kind: 'station', station: selectedStation };
+    if (droppedPin) return { kind: 'pin', pin: droppedPin };
+    return null;
+  }, [selectedStation, droppedPin]);
+
   // Fetch real OSM street-grid walking polylines & exact durations whenever a route is opened in Navigation View
   useEffect(() => {
     if (!activeNavigation) {
@@ -1826,8 +1831,8 @@ export function App() {
         </section>
       )}
 
-      {/* STOP DEPARTURES, PINNED DESTINATION & STEP-BY-STEP NAVIGATION VIEW */}
-      {(activeNavigation || selectedStation || droppedPin) &&
+      {/* LOCATION DETAILS & STEP-BY-STEP NAVIGATION VIEW */}
+      {(activeNavigation || selectedLocation) &&
         !(activeNavigation && navMapPreview && isMobileViewport) && (
         <>
           {activeView === 'stops' && (
@@ -1836,7 +1841,7 @@ export function App() {
               onClick={
                 activeNavigation
                   ? handleCloseNavigation
-                  : droppedPin
+                  : selectedLocation?.kind === 'pin'
                     ? handleBackFromPin
                     : handleBackFromStop
               }
@@ -1845,13 +1850,7 @@ export function App() {
           )}
           <aside
             className={`stop-drawer-panel ${activeView === 'stops' ? 'over-stops' : ''}`}
-            aria-label={
-              activeNavigation
-                ? 'Step-by-Step Directions'
-                : droppedPin
-                  ? 'Pinned Destination'
-                  : 'Station Departures'
-            }
+            aria-label={activeNavigation ? 'Step-by-Step Directions' : 'Location Details'}
           >
             {activeNavigation ? (
               <RouteNavigationView
@@ -1868,11 +1867,11 @@ export function App() {
                 userLocation={userLocation}
                 nowMs={nowMs}
                 backLabel={
-                  selectedStation
-                    ? selectedStation.name
-                    : droppedPin
-                      ? droppedPin.label
-                      : 'Back'
+                  selectedLocation
+                    ? selectedLocation.kind === 'station'
+                      ? selectedLocation.station.name
+                      : selectedLocation.pin.label
+                    : 'Back'
                 }
                 showViewOnMap={isMobileViewport || activeView === 'stops'}
                 onBack={handleBackFromNavigation}
@@ -1882,52 +1881,52 @@ export function App() {
                 onTrackTrain={handleSelectTrainFromStop}
                 onHighlightExit={setHighlightedExit}
               />
-            ) : selectedStation ? (
-              <StopView
-                station={selectedStation}
+            ) : selectedLocation ? (
+              <LocationDetailsView
+                location={selectedLocation}
+                allStations={staticData?.stations ?? []}
                 allStationsById={stationById}
                 transferWalkSec={staticData?.transferWalkSec}
                 liveData={liveData}
                 isRefreshing={isRefreshing}
-                isFavorite={favoriteIds.has(selectedStation.id)}
-                stationDestinations={destinationsByStation.get(selectedStation.id) ?? []}
-                routeToStation={selectedStationRoute}
-                walkEstimate={walkByStation.get(selectedStation.id) ?? null}
+                isFavorite={
+                  selectedLocation.kind === 'station'
+                    ? favoriteIds.has(selectedLocation.station.id)
+                    : false
+                }
+                savedDestinations={
+                  selectedLocation.kind === 'station'
+                    ? destinationsByStation.get(selectedLocation.station.id) ?? []
+                    : savedDestinationsForPin
+                }
+                routeToLocation={
+                  selectedLocation.kind === 'station' ? selectedStationRoute : droppedPinRoute
+                }
+                walkEstimate={
+                  selectedLocation.kind === 'station'
+                    ? walkByStation.get(selectedLocation.station.id) ?? null
+                    : null
+                }
                 hasNycLocation={hasNycLocation}
                 userLocation={userLocation}
                 nowMs={nowMs}
                 backLabel={activeView === 'stops' ? 'Back' : 'Map'}
                 showViewOnMap={activeView === 'stops'}
-                onBack={handleBackFromStop}
-                onViewOnMap={handleViewSelectedOnMap}
+                onBack={
+                  selectedLocation.kind === 'station' ? handleBackFromStop : handleBackFromPin
+                }
+                onViewOnMap={
+                  selectedLocation.kind === 'station'
+                    ? handleViewSelectedOnMap
+                    : handleViewPinOnMap
+                }
                 onRefresh={() => void fetchLive(true)}
                 onToggleFavorite={handleToggleFavorite}
-                onAddDestination={handleOpenAddDestination}
+                onAddStationDestination={handleOpenAddDestination}
+                onSavePinDestination={handleOpenSavePinDestination}
                 onEditDestination={handleOpenEditDestination}
                 onSelectStation={handleSelectStation}
                 onSelectTrain={handleSelectTrainFromStop}
-                onSelectRouteOption={handleSelectRouteOption}
-                onRequestLocation={() => requestUserLocation(true)}
-                onUseMidtownDemo={handleUseMidtownDemo}
-              />
-            ) : droppedPin ? (
-              <PinDestinationView
-                pin={droppedPin}
-                savedDestinations={savedDestinationsForPin}
-                allStations={staticData?.stations ?? []}
-                routeToPin={droppedPinRoute}
-                isRefreshing={isRefreshing}
-                hasNycLocation={hasNycLocation}
-                userLocation={userLocation}
-                nowMs={nowMs}
-                backLabel={activeView === 'stops' ? 'Back' : 'Map'}
-                showViewOnMap={activeView === 'stops'}
-                onBack={handleBackFromPin}
-                onViewOnMap={handleViewPinOnMap}
-                onRefresh={() => void fetchLive(true)}
-                onSaveAsDestination={handleOpenSavePinDestination}
-                onEditDestination={handleOpenEditDestination}
-                onSelectStation={handleSelectStation}
                 onSelectRouteOption={handleSelectRouteOption}
                 onRequestLocation={() => requestUserLocation(true)}
                 onUseMidtownDemo={handleUseMidtownDemo}
