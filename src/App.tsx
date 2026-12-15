@@ -10,7 +10,6 @@ import {
   ArrowLeft,
   Compass,
   LocateFixed,
-  Map as MapIcon,
   MapPin,
   Navigation,
   Pencil,
@@ -1315,7 +1314,7 @@ export function App() {
         ? 'Back to location'
         : navMode === 'location'
           ? 'Close location'
-          : 'Back to Map';
+          : 'Close Favorites';
 
   const titleBarLabel =
     navMode === 'favorites'
@@ -1369,10 +1368,8 @@ export function App() {
               <Star size={18} />
             ) : navMode === 'navigation' ? (
               <ArrowLeft size={18} />
-            ) : navMode === 'location' ? (
-              <X size={18} />
             ) : (
-              <MapIcon size={18} />
+              <X size={18} />
             )}
             {navMode === 'map' && activeVisibleDestinations.length > 0 && (
               <span className="map-fab-badge">{activeVisibleDestinations.length}</span>
