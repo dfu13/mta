@@ -33,6 +33,7 @@ interface SubwayMapProps {
   activeRouteWalkPaths?: ActiveNavWalkPaths | null;
   highlightedExit?: { lat: number; lon: number; label: string } | null;
   fitRouteNonce?: number;
+  mobileBottomPadding?: number;
   favoriteIds: Set<string>;
   activeLineFilter: readonly string[];
   userLocation: UserLocation | null;
@@ -457,6 +458,7 @@ export function SubwayMap({
   activeRouteWalkPaths,
   highlightedExit,
   fitRouteNonce,
+  mobileBottomPadding,
   favoriteIds,
   activeLineFilter,
   userLocation,
@@ -473,6 +475,8 @@ export function SubwayMap({
   const savedPinMarkersRef = useRef<maplibregl.Marker[]>([]);
   const popupRef = useRef<maplibregl.Popup | null>(null);
   const suppressClickUntilRef = useRef<number>(0);
+  const mobileBottomPaddingRef = useRef<number>(mobileBottomPadding ?? 0);
+  mobileBottomPaddingRef.current = mobileBottomPadding ?? 0;
   const [mapReady, setMapReady] = useState(false);
 
   const trainsRef = useRef<LiveTrain[]>(trains);
@@ -1394,10 +1398,14 @@ export function SubwayMap({
         bounds.extend(pt);
       }
       const isDesktop = window.innerWidth > 780;
+      const safeMobileBottom = Math.min(
+        Math.round(window.innerHeight * 0.62),
+        Math.max(40, mobileBottomPaddingRef.current + 28)
+      );
       mapRef.current.fitBounds(bounds, {
         padding: isDesktop
           ? { left: 456, right: 64, top: 96, bottom: 56 }
-          : { left: 40, right: 40, top: 92, bottom: 185 },
+          : { left: 36, right: 36, top: 84, bottom: safeMobileBottom },
         maxZoom: 15.0,
         duration: 750,
         essential: true,
@@ -1412,6 +1420,10 @@ export function SubwayMap({
     if (lastFlyNonceRef.current === flyRequest.nonce) return;
     lastFlyNonceRef.current = flyRequest.nonce;
     const isDesktop = window.innerWidth > 780;
+    const safeMobileBottom = Math.min(
+      Math.round(window.innerHeight * 0.62),
+      Math.max(40, mobileBottomPaddingRef.current + 20)
+    );
     mapRef.current.flyTo({
       center: [flyRequest.lon, flyRequest.lat],
       zoom: flyRequest.zoom ?? Math.max(mapRef.current.getZoom(), 14.2),
@@ -1420,7 +1432,9 @@ export function SubwayMap({
       padding:
         isDesktop && (selectedStationId || droppedPin || activeRoute)
           ? { left: 420, right: 32, top: 80, bottom: 32 }
-          : { left: 20, right: 20, top: 80, bottom: 80 },
+          : !isDesktop && (selectedStationId || droppedPin || activeRoute)
+            ? { left: 20, right: 20, top: 76, bottom: safeMobileBottom }
+            : { left: 20, right: 20, top: 80, bottom: 80 },
       duration: 700,
       essential: true,
     });

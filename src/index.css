@@ -1824,6 +1824,15 @@ button.arrival-row.clickable:hover .arrival-chevron {
   .map-fab-stack {
     right: 12px;
     bottom: calc(env(safe-area-inset-bottom) + 16px);
+    transition: bottom 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .map-fab-stack.above-split-sheet {
+    z-index: 41;
+  }
+
+  .map-fab-stack.dragging-sheet {
+    transition: none;
   }
 
   .train-inspector {
@@ -1834,10 +1843,8 @@ button.arrival-row.clickable:hover .arrival-chevron {
     bottom: calc(env(safe-area-inset-bottom) + 14px);
   }
 
-  /* Favorites, Location Details, and Navigation Windows cover the mobile map below the persistent top bar */
-  .saved-window-panel,
-  .stop-drawer-panel,
-  .stop-drawer-panel.over-stops {
+  /* Favorites Window covers the mobile map below the persistent top bar */
+  .saved-window-panel {
     top: 0;
     left: 0;
     right: 0;
@@ -1853,13 +1860,79 @@ button.arrival-row.clickable:hover .arrival-chevron {
     padding-bottom: env(safe-area-inset-bottom);
   }
 
-  .saved-window-scroll,
-  .stop-view,
-  .nav-view {
+  /* Draggable Split-Screen Bottom Sheet for Location Details & Navigation on Mobile */
+  .stop-drawer-panel,
+  .stop-drawer-panel.over-stops {
+    top: calc(max(10px, env(safe-area-inset-top)) + 52px);
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: 100%;
+    max-width: 100%;
+    transform: none;
+    border-radius: 18px 18px 0 0;
+    border: none;
     border-top: 1px solid var(--border-hairline);
+    box-shadow: 0 -8px 28px rgba(17, 19, 24, 0.14);
+    z-index: 40;
+    padding-top: 0;
+    padding-bottom: env(safe-area-inset-bottom);
+    animation: none;
+    transition: top 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .stop-drawer-panel.is-dragging {
+    transition: none;
+  }
+
+  .stop-drawer-panel.is-split {
+    box-shadow: 0 -10px 32px rgba(17, 19, 24, 0.18);
+  }
+
+  .sheet-drag-handle {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: 30px;
+    flex-shrink: 0;
+    background: var(--surface-solid);
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    cursor: grab;
+  }
+
+  .stop-drawer-panel.is-dragging .sheet-drag-handle {
+    cursor: grabbing;
+  }
+
+  .sheet-drag-pill {
+    width: 42px;
+    height: 4.5px;
+    border-radius: 999px;
+    background: #cbd5e1;
+    transition: background 0.15s ease, width 0.15s ease;
+  }
+
+  .stop-drawer-panel.is-dragging .sheet-drag-pill {
+    width: 52px;
+    background: #94a3b8;
+  }
+
+  .stop-drawer-panel > .stop-view,
+  .stop-drawer-panel > .nav-view {
+    flex: 1;
+    min-height: 0;
+    height: auto;
+  }
+
+  .stop-drawer-panel .stop-view-hero,
+  .stop-drawer-panel .nav-hero {
+    padding-top: 4px;
   }
 
   .saved-window-scroll {
+    border-top: 1px solid var(--border-hairline);
     padding: 12px 14px 28px;
   }
 

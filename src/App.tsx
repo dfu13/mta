@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
 import {
   ArrowLeft,
   Compass,
@@ -131,6 +138,21 @@ export function App() {
   const [isMobileViewport, setIsMobileViewport] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth <= 780 : false
   );
+  const [viewportHeight, setViewportHeight] = useState(() =>
+    typeof window !== 'undefined' ? window.innerHeight : 844
+  );
+  const [drawerTopPx, setDrawerTopPx] = useState<number | null>(null);
+  const [isDrawerDragging, setIsDrawerDragging] = useState(false);
+  const topNavRef = useRef<HTMLElement | null>(null);
+  const drawerDragRef = useRef<{
+    pointerId: number;
+    startY: number;
+    startTop: number;
+    lastY: number;
+    lastTime: number;
+    vy: number;
+    moved: boolean;
+  } | null>(null);
 
   useEffect(() => {
     const mq = window.matchMedia('(max-width: 780px)');
@@ -138,11 +160,20 @@ export function App() {
       setIsMobileViewport(e.matches);
       if (!e.matches) {
         setNavMapPreview(false);
+        setDrawerTopPx(null);
+        setIsDrawerDragging(false);
       }
+    };
+    const onResize = () => {
+      setViewportHeight(window.innerHeight);
     };
     setIsMobileViewport(mq.matches);
     mq.addEventListener('change', onChange);
-    return () => mq.removeEventListener('change', onChange);
+    window.addEventListener('resize', onResize);
+    return () => {
+      mq.removeEventListener('change', onChange);
+      window.removeEventListener('resize', onResize);
+    };
   }, []);
 
   const [mapSearchQuery, setMapSearchQuery] = useState('');
@@ -514,11 +545,14 @@ export function App() {
 
   const handleViewNavigationOnMap = useCallback(() => {
     setSavedWindowOpen(false);
+    setNavMapPreview(false);
     if (isMobileViewport) {
-      setNavMapPreview(true);
+      const half = Math.round(viewportHeight * 0.48);
+      const peek = Math.max(200, viewportHeight - 120);
+      setDrawerTopPx((cur) => (cur === null || cur < half - 24 ? half : peek));
     }
     setFitRouteNonce((n) => n + 1);
-  }, [isMobileViewport]);
+  }, [isMobileViewport, viewportHeight]);
 
   const handleToggleSavedWindow = useCallback(() => {
     if (savedWindowOpen) {
@@ -1163,6 +1197,9 @@ export function App() {
         : `${Math.floor(updatedAgoSec / 60)}m`;
 
   const isNavDrawerOpen = Boolean(activeNavigation && !(navMapPreview && isMobileViewport));
+  const isDetailDrawerOpen = Boolean(
+    (activeNavigation || selectedLocation) && !(activeNavigation && navMapPreview && isMobileViewport)
+  );
   const navMode: 'map' | 'favorites' | 'location' | 'navigation' = isNavDrawerOpen
     ? 'navigation'
     : selectedLocation
@@ -1170,6 +1207,121 @@ export function App() {
       : savedWindowOpen
         ? 'favorites'
         : 'map';
+
+  // Reset mobile split sheet back to expanded whenever both Location Details and Navigation close
+  useEffect(() => {
+    if (!isDetailDrawerOpen) {
+      setDrawerTopPx(null);
+      setIsDrawerDragging(false);
+    }
+  }, [isDetailDrawerOpen]);
+
+  const topNavBottom = topNavRef.current?.getBoundingClientRect().bottom;
+  const expandedDrawerTop =
+    topNavBottom && topNavBottom > 30 ? Math.round(topNavBottom + 8) : 60;
+  const halfDrawerTop = Math.round(viewportHeight * 0.48);
+  const peekDrawerTop = Math.max(expandedDrawerTop + 140, viewportHeight - 120);
+  const effectiveDrawerTop =
+    drawerTopPx === null
+      ? expandedDrawerTop
+      : Math.max(expandedDrawerTop, Math.min(peekDrawerTop, drawerTopPx));
+  const isDrawerSplit =
+    isMobileViewport && isDetailDrawerOpen && effectiveDrawerTop > expandedDrawerTop + 6;
+  const mobileSheetHeight =
+    isMobileViewport && isDetailDrawerOpen
+      ? Math.max(0, viewportHeight - effectiveDrawerTop)
+      : 0;
+
+  const frameMapForSplit = (nextTop: number | null) => {
+    if (nextTop === null || nextTop <= expandedDrawerTop + 10) return;
+    if (activeNavigation) {
+      setFitRouteNonce((n) => n + 1);
+    } else if (selectedLocation) {
+      const target =
+        selectedLocation.kind === 'station' ? selectedLocation.station : selectedLocation.pin;
+      setFlyRequest({
+        lat: target.lat,
+        lon: target.lon,
+        zoom: 14.8,
+        nonce: Date.now(),
+      });
+    }
+  };
+
+  const handleDrawerPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!isMobileViewport) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    drawerDragRef.current = {
+      pointerId: e.pointerId,
+      startY: e.clientY,
+      startTop: effectiveDrawerTop,
+      lastY: e.clientY,
+      lastTime: e.timeStamp,
+      vy: 0,
+      moved: false,
+    };
+    setIsDrawerDragging(true);
+  };
+
+  const handleDrawerPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = drawerDragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    const dy = e.clientY - drag.startY;
+    if (Math.abs(dy) > 4) {
+      drag.moved = true;
+    }
+    const dt = Math.max(1, e.timeStamp - drag.lastTime);
+    drag.vy = (e.clientY - drag.lastY) / dt;
+    drag.lastY = e.clientY;
+    drag.lastTime = e.timeStamp;
+    const clamped = Math.max(
+      expandedDrawerTop,
+      Math.min(peekDrawerTop, Math.round(drag.startTop + dy))
+    );
+    setDrawerTopPx(clamped);
+  };
+
+  const handleDrawerPointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = drawerDragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    drawerDragRef.current = null;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    setIsDrawerDragging(false);
+
+    let nextTop: number | null;
+    if (!drag.moved) {
+      // Tap handle to cycle cleanly: Full -> 50/50 Split -> Peek -> Full
+      if (effectiveDrawerTop <= expandedDrawerTop + 36) {
+        nextTop = halfDrawerTop;
+      } else if (effectiveDrawerTop < peekDrawerTop - 60) {
+        nextTop = peekDrawerTop;
+      } else {
+        nextTop = null;
+      }
+    } else if (drag.vy > 0.45) {
+      // Fast downward flick
+      nextTop = effectiveDrawerTop < halfDrawerTop - 24 ? halfDrawerTop : peekDrawerTop;
+    } else if (drag.vy < -0.45) {
+      // Fast upward flick
+      nextTop = effectiveDrawerTop > halfDrawerTop + 24 ? halfDrawerTop : null;
+    } else if (effectiveDrawerTop <= expandedDrawerTop + 28) {
+      nextTop = null;
+    } else if (effectiveDrawerTop >= peekDrawerTop - 28) {
+      nextTop = peekDrawerTop;
+    } else {
+      // Keep exact user-selected split position
+      nextTop = effectiveDrawerTop;
+    }
+
+    const wasExpanded = drag.startTop <= expandedDrawerTop + 10;
+    setDrawerTopPx(nextTop);
+    if (wasExpanded || !drag.moved) {
+      frameMapForSplit(nextTop);
+    }
+  };
 
   const handleNavPrimaryClick = () => {
     if (navMode === 'map') {
@@ -1220,6 +1372,7 @@ export function App() {
         activeRouteWalkPaths={navWalkPaths}
         highlightedExit={highlightedExit}
         fitRouteNonce={fitRouteNonce}
+        mobileBottomPadding={mobileSheetHeight}
         favoriteIds={favoriteIds}
         activeLineFilter={EMPTY_LINE_FILTER}
         userLocation={userLocation}
@@ -1231,7 +1384,7 @@ export function App() {
       />
 
       {/* Unified Top Bar: Navigation Button + Dynamic Search/Title Bar + Refresh */}
-      <header className="top-nav">
+      <header className="top-nav" ref={topNavRef}>
         <div className="top-nav-left">
           <button
             id="btn-nav-primary"
@@ -1403,7 +1556,14 @@ export function App() {
       <div
         className={`map-fab-stack ${
           isMobileViewport && activeNavigation && navMapPreview ? 'above-nav-bar' : ''
-        }`}
+        } ${
+          isDrawerSplit && effectiveDrawerTop - expandedDrawerTop >= 120 ? 'above-split-sheet' : ''
+        } ${isDrawerDragging ? 'dragging-sheet' : ''}`}
+        style={
+          isDrawerSplit && effectiveDrawerTop - expandedDrawerTop >= 120
+            ? { bottom: `${viewportHeight - effectiveDrawerTop + 12}px` }
+            : undefined
+        }
       >
         <button
           id="btn-locate-me"
@@ -1778,9 +1938,44 @@ export function App() {
       {(activeNavigation || selectedLocation) &&
         !(activeNavigation && navMapPreview && isMobileViewport) && (
           <aside
-            className="stop-drawer-panel"
+            className={`stop-drawer-panel ${isDrawerSplit ? 'is-split' : ''} ${
+              isDrawerDragging ? 'is-dragging' : ''
+            }`}
+            style={isMobileViewport ? { top: `${effectiveDrawerTop}px` } : undefined}
             aria-label={activeNavigation ? 'Step-by-Step Directions' : 'Location Details'}
           >
+            {isMobileViewport && (
+              <div
+                id="sheet-drag-handle"
+                className="sheet-drag-handle"
+                role="slider"
+                aria-label="Drag to resize map split view"
+                aria-orientation="vertical"
+                aria-valuemin={expandedDrawerTop}
+                aria-valuemax={peekDrawerTop}
+                aria-valuenow={effectiveDrawerTop}
+                tabIndex={0}
+                onPointerDown={handleDrawerPointerDown}
+                onPointerMove={handleDrawerPointerMove}
+                onPointerUp={handleDrawerPointerUp}
+                onPointerCancel={handleDrawerPointerUp}
+                onKeyDown={(e) => {
+                  if (e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    const next =
+                      effectiveDrawerTop < halfDrawerTop - 20 ? halfDrawerTop : peekDrawerTop;
+                    setDrawerTopPx(next);
+                    frameMapForSplit(next);
+                  } else if (e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    const next = effectiveDrawerTop > halfDrawerTop + 20 ? halfDrawerTop : null;
+                    setDrawerTopPx(next);
+                  }
+                }}
+              >
+                <span className="sheet-drag-pill" aria-hidden="true" />
+              </div>
+            )}
             {activeNavigation ? (
               <RouteNavigationView
                 option={activeNavigation.option}
