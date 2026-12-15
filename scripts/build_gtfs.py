@@ -316,6 +316,72 @@ for pid in sorted(parents.keys()):
     comp.sort()
     groups.append(comp)
 
+MTA_STATIONS_CACHE = '/tmp/mta_stations.json'
+BOROUGH_CODE_MAP = {
+    'M': 'Manhattan',
+    'Bk': 'Brooklyn',
+    'Q': 'Queens',
+    'Bx': 'Bronx',
+    'SI': 'Staten Island',
+}
+
+def load_official_mta_stations():
+    raw_rows = []
+    if not os.path.exists(MTA_STATIONS_CACHE):
+        try:
+            req = urllib.request.Request(
+                'https://data.ny.gov/resource/39hk-dx4f.json?$limit=1000',
+                headers={'User-Agent': 'mta.davidrayfu.com-build/1.0'},
+            )
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                raw_bytes = resp.read()
+            with open(MTA_STATIONS_CACHE, 'wb') as f:
+                f.write(raw_bytes)
+            raw_rows = json.loads(raw_bytes.decode('utf-8'))
+        except Exception as exc:
+            print(f"Warning: could not fetch MTA stations metadata ({exc})")
+    else:
+        try:
+            raw_rows = json.load(open(MTA_STATIONS_CACHE))
+        except Exception:
+            raw_rows = []
+    return {r['gtfs_stop_id']: r for r in raw_rows if r.get('gtfs_stop_id')}
+
+official_mta_by_stop = load_official_mta_stations()
+
+def format_direction_title(raw_labels, fallback):
+    cleaned = []
+    for lbl in raw_labels:
+        s = (lbl or '').strip()
+        if not s:
+            continue
+        if s == 'Ferry':
+            s = 'St. George Ferry'
+        if s not in cleaned:
+            cleaned.append(s)
+    if not cleaned:
+        return fallback
+    non_last = [x for x in cleaned if x.lower() != 'last stop']
+    if non_last:
+        cleaned = non_last
+    if len(cleaned) > 1:
+        for drop_if, drop_val in [
+            ('Southbound', 'Outbound'),
+            ('Northbound', 'Outbound'),
+            ('Downtown', 'Southbound'),
+            ('Uptown', 'Northbound'),
+            ('Manhattan', 'Northbound'),
+            ('Manhattan', 'Southbound'),
+            ('Manhattan', 'Inbound'),
+        ]:
+            if drop_if in cleaned and drop_val in cleaned:
+                cleaned = [x for x in cleaned if x != drop_val]
+    priority = {'Manhattan': 0, 'Uptown': 1, 'Downtown': 1, 'Queens': 2, 'The Bronx': 2, 'Brooklyn': 2}
+    cleaned = [x for _, x in sorted(enumerate(cleaned), key=lambda p: (priority.get(p[1], 5), p[0]))]
+    if len(cleaned) <= 2:
+        return ' & '.join(cleaned)
+    return f'{cleaned[0]} & {cleaned[1]}'
+
 def guess_borough(lat, lon, sid):
     if sid.startswith('S'):
         return 'Staten Island'
@@ -376,6 +442,20 @@ for comp in groups:
     top_n = [h for h, _ in n_heads.most_common(2)]
     top_s = [h for h, _ in s_heads.most_common(2)]
 
+    official_rows = [official_mta_by_stop[p] for p in comp if p in official_mta_by_stop]
+    official_boro = next(
+        (BOROUGH_CODE_MAP[r['borough']] for r in official_rows if r.get('borough') in BOROUGH_CODE_MAP),
+        None,
+    )
+    north_title = format_direction_title(
+        [r.get('north_direction_label') for r in official_rows],
+        'Northbound',
+    )
+    south_title = format_direction_title(
+        [r.get('south_direction_label') for r in official_rows],
+        'Southbound',
+    )
+
     plat_clusters = []
     for p in comp:
         placed = False
@@ -422,11 +502,13 @@ for comp in groups:
         'name': name,
         'lat': lat,
         'lon': lon,
-        'borough': guess_borough(lat, lon, station_id),
+        'borough': official_boro or guess_borough(lat, lon, station_id),
         'stopIds': comp,
         'routes': sorted_rts,
-        'northLabel': ' / '.join(top_n) if top_n else 'Northbound / Uptown',
-        'southLabel': ' / '.join(top_s) if top_s else 'Southbound / Downtown',
+        'northTitle': north_title,
+        'southTitle': south_title,
+        'northLabel': ' / '.join(top_n) if top_n else north_title,
+        'southLabel': ' / '.join(top_s) if top_s else south_title,
         'transfers': [],
         'inSystemTransfers': [],
         'platforms': platforms,
@@ -740,6 +822,8 @@ if os.path.exists(f'{PATH_GTFS_DIR}/stops.txt') and os.path.exists(f'{PATH_GTFS_
                     'borough': boro,
                     'stopIds': [code],
                     'routes': path_rts,
+                    'northTitle': 'To New York',
+                    'southTitle': 'To New Jersey',
                     'northLabel': 'To New York',
                     'southLabel': 'To New Jersey',
                     'transfers': transfers,

@@ -587,60 +587,72 @@ export function LocationDetailsView({
         )}
 
         {station ? (
-          <>
-            <section
-              className="direction-board"
-              aria-label={isPathStation ? 'To New York departures' : 'Northbound departures'}
-            >
-              <div className="direction-header">
-                <div className="direction-title">
-                  <ArrowUp size={14} />
-                  <span>{isPathStation ? 'To New York' : 'Northbound / Uptown'}</span>
-                </div>
-                {!isPathStation && (
-                  <div className="direction-sub" title={station.northLabel}>
-                    {station.northLabel}
+          (() => {
+            const northHeading =
+              station.northTitle || (isPathStation ? 'To New York' : 'Northbound');
+            const southHeading =
+              station.southTitle || (isPathStation ? 'To New Jersey' : 'Southbound');
+            const isNorthLastStop = northHeading.toLowerCase() === 'last stop';
+            const isSouthLastStop = southHeading.toLowerCase() === 'last stop';
+            return (
+              <>
+                <section
+                  className="direction-board"
+                  aria-label={`${northHeading} departures`}
+                >
+                  <div className="direction-header">
+                    <div className="direction-title">
+                      <ArrowUp size={14} />
+                      <span>{northHeading}</span>
+                    </div>
+                    {!isPathStation && !isNorthLastStop && (
+                      <div className="direction-sub" title={station.northLabel}>
+                        {station.northLabel}
+                      </div>
+                    )}
                   </div>
-                )}
-              </div>
 
-              <div className="arrival-rows">
-                {renderArrivalRows(
-                  northbound,
-                  isPathStation
-                    ? 'No upcoming NY-bound PATH trains reported'
-                    : 'No upcoming northbound trains reported'
-                )}
-              </div>
-            </section>
-
-            <section
-              className="direction-board"
-              aria-label={isPathStation ? 'To New Jersey departures' : 'Southbound departures'}
-            >
-              <div className="direction-header">
-                <div className="direction-title">
-                  <ArrowDown size={14} />
-                  <span>{isPathStation ? 'To New Jersey' : 'Southbound / Downtown'}</span>
-                </div>
-                {!isPathStation && (
-                  <div className="direction-sub" title={station.southLabel}>
-                    {station.southLabel}
+                  <div className="arrival-rows">
+                    {renderArrivalRows(
+                      northbound,
+                      isPathStation
+                        ? 'No upcoming NY-bound PATH trains reported'
+                        : isNorthLastStop
+                          ? 'Last stop — trains terminate here'
+                          : `No upcoming ${northHeading} trains reported`
+                    )}
                   </div>
-                )}
-              </div>
+                </section>
 
-              <div className="arrival-rows">
-                {renderArrivalRows(
-                  southbound,
-                  isPathStation
-                    ? 'No upcoming NJ-bound PATH trains reported'
-                    : 'No upcoming southbound trains reported'
-                )}
-              </div>
-            </section>
+                <section
+                  className="direction-board"
+                  aria-label={`${southHeading} departures`}
+                >
+                  <div className="direction-header">
+                    <div className="direction-title">
+                      <ArrowDown size={14} />
+                      <span>{southHeading}</span>
+                    </div>
+                    {!isPathStation && !isSouthLastStop && (
+                      <div className="direction-sub" title={station.southLabel}>
+                        {station.southLabel}
+                      </div>
+                    )}
+                  </div>
 
-            {inSystemTransferStations.length > 0 && (
+                  <div className="arrival-rows">
+                    {renderArrivalRows(
+                      southbound,
+                      isPathStation
+                        ? 'No upcoming NJ-bound PATH trains reported'
+                        : isSouthLastStop
+                          ? 'Last stop — trains terminate here'
+                          : `No upcoming ${southHeading} trains reported`
+                    )}
+                  </div>
+                </section>
+
+                {inSystemTransferStations.length > 0 && (
               <div className="transfers-box">
                 <h3 className="section-label">Free Underground Transfers</h3>
                 {inSystemTransferStations.map((tr) => (
@@ -701,7 +713,9 @@ export function LocationDetailsView({
                 ))}
               </div>
             )}
-          </>
+              </>
+            );
+          })()
         ) : (
           nearbyStationsToPin.length > 0 && (
             <div className="transfers-box" aria-label="Nearby stations">

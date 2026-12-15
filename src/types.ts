@@ -22,6 +22,8 @@ export interface Station {
   routes: string[];
   northLabel: string;
   southLabel: string;
+  northTitle?: string;
+  southTitle?: string;
   transfers: string[];
   inSystemTransfers?: string[];
   platforms: StationPlatform[];
