@@ -29,8 +29,9 @@ interface SubwayMapProps {
   activeRoute?: DestinationOption | null;
   activeRouteDest?: Station | null;
   activeRouteWalkPaths?: ActiveNavWalkPaths | null;
+  fitRouteNonce?: number;
   favoriteIds: Set<string>;
-  activeLineFilter: string | null;
+  activeLineFilter: readonly string[];
   userLocation: UserLocation | null;
   flyRequest: { lat: number; lon: number; zoom?: number; nonce: number } | null;
   onSelectStation: (stationId: string) => void;
@@ -51,13 +52,14 @@ function buildStationsGeoJson(
   stations: Station[],
   favoriteIds: Set<string>,
   selectedStationId: string | null,
-  activeLineFilter: string | null
+  activeLineFilter: readonly string[]
 ) {
+  const hasFilter = activeLineFilter.length > 0;
   return {
     type: 'FeatureCollection' as const,
     features: stations.map((st) => {
       const matches =
-        !activeLineFilter || st.routes.some((r) => routeMatchesFilter(r, activeLineFilter));
+        !hasFilter || st.routes.some((r) => routeMatchesFilter(r, activeLineFilter));
       const isPath = st.id.startsWith('PATH_');
       return {
         type: 'Feature' as const,
@@ -85,8 +87,9 @@ function buildStationAreasGeoJson(
   staticData: StaticSubwayData,
   favoriteIds: Set<string>,
   selectedStationId: string | null,
-  activeLineFilter: string | null
+  activeLineFilter: readonly string[]
 ) {
+  const hasFilter = activeLineFilter.length > 0;
   const stationMap = new Map(staticData.stations.map((s) => [s.id, s]));
   const feats = staticData.stationAreas?.features ?? [];
   return {
@@ -98,7 +101,7 @@ function buildStationAreasGeoJson(
           : [f.properties.stationId];
       const primarySt = stationMap.get(f.properties.stationId);
       const matches =
-        !activeLineFilter ||
+        !hasFilter ||
         ids.some((id) =>
           Boolean(stationMap.get(id)?.routes.some((r) => routeMatchesFilter(r, activeLineFilter)))
         );
@@ -122,8 +125,9 @@ function buildStationAreasGeoJson(
 
 function buildEntrancesGeoJson(
   staticData: StaticSubwayData,
-  activeLineFilter: string | null
+  activeLineFilter: readonly string[]
 ) {
+  const hasFilter = activeLineFilter.length > 0;
   const stationMap = new Map(staticData.stations.map((s) => [s.id, s]));
   const list = staticData.entrances ?? [];
   return {
@@ -131,7 +135,7 @@ function buildEntrancesGeoJson(
     features: list.map(([lon, lat, stationId, kind, label]) => {
       const st = stationMap.get(stationId);
       const matches =
-        !activeLineFilter ||
+        !hasFilter ||
         Boolean(st?.routes.some((r) => routeMatchesFilter(r, activeLineFilter)));
       const sprite =
         kind === 1 ? 'entrance-elevator' : kind === 2 ? 'entrance-exit' : 'entrance-entry';
@@ -155,14 +159,15 @@ function buildEntrancesGeoJson(
 
 function buildTrainsGeoJson(
   trains: LiveTrain[],
-  activeLineFilter: string | null,
+  activeLineFilter: readonly string[],
   selectedTrainId: string | null,
   nowSec: number,
   staticData?: StaticSubwayData | null
 ) {
-  const filtered = activeLineFilter
-    ? trains.filter((t) => routeMatchesFilter(t.routeId, activeLineFilter))
-    : trains;
+  const filtered =
+    activeLineFilter.length > 0
+      ? trains.filter((t) => routeMatchesFilter(t.routeId, activeLineFilter))
+      : trains;
 
   return {
     type: 'FeatureCollection' as const,
@@ -419,6 +424,7 @@ export function SubwayMap({
   activeRoute,
   activeRouteDest,
   activeRouteWalkPaths,
+  fitRouteNonce,
   favoriteIds,
   activeLineFilter,
   userLocation,
@@ -438,7 +444,7 @@ export function SubwayMap({
   const staticDataRef = useRef<StaticSubwayData | null>(staticData);
   staticDataRef.current = staticData;
 
-  const activeFilterRef = useRef<string | null>(activeLineFilter);
+  const activeFilterRef = useRef<readonly string[]>(activeLineFilter);
   activeFilterRef.current = activeLineFilter;
 
   const selectedTrainIdRef = useRef<string | null>(selectedTrainId);
@@ -1117,6 +1123,7 @@ export function SubwayMap({
 
   // Render highlighted active navigation route & fit map bounds once per opened route
   const lastFittedRouteRef = useRef<DestinationOption | null>(null);
+  const lastFitNonceRef = useRef<number | undefined>(undefined);
   useEffect(() => {
     if (!mapReady || !mapRef.current) return;
     const lineSrc = mapRef.current.getSource('nav-route-lines') as
@@ -1138,11 +1145,17 @@ export function SubwayMap({
 
     if (!activeRoute) {
       lastFittedRouteRef.current = null;
+      lastFitNonceRef.current = undefined;
       return;
     }
 
-    if (lastFittedRouteRef.current !== activeRoute && built.coords.length >= 2) {
+    const shouldFit =
+      lastFittedRouteRef.current !== activeRoute ||
+      (fitRouteNonce !== undefined && lastFitNonceRef.current !== fitRouteNonce);
+
+    if (shouldFit && built.coords.length >= 2) {
       lastFittedRouteRef.current = activeRoute;
+      lastFitNonceRef.current = fitRouteNonce;
       const bounds = new maplibregl.LngLatBounds();
       for (const pt of built.coords) {
         bounds.extend(pt);
@@ -1151,13 +1164,13 @@ export function SubwayMap({
       mapRef.current.fitBounds(bounds, {
         padding: isDesktop
           ? { left: 456, right: 64, top: 96, bottom: 56 }
-          : { left: 48, right: 48, top: 96, bottom: 96 },
+          : { left: 40, right: 40, top: 92, bottom: 185 },
         maxZoom: 15.0,
         duration: 750,
         essential: true,
       });
     }
-  }, [mapReady, activeRoute, activeRouteDest, activeRouteWalkPaths, staticData, userLocation]);
+  }, [mapReady, activeRoute, activeRouteDest, activeRouteWalkPaths, fitRouteNonce, staticData, userLocation]);
 
   // Handle smooth flyTo requests (deduplicated by nonce so changing activeRoute/selection never replays a stale flyTo)
   const lastFlyNonceRef = useRef<number | null>(null);

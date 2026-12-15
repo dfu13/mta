@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Compass,
   Filter,
+  List,
   LocateFixed,
   Map as MapIcon,
   Navigation,
@@ -57,6 +58,7 @@ import {
 } from './utils/destinations';
 import {
   FILTER_ROUTES,
+  formatClockTime,
   interpolateTrainPose,
   isWithinNycMetro,
   routeMatchesFilter,
@@ -110,8 +112,26 @@ export function App() {
     destinationLabel?: string;
   } | null>(null);
   const [navWalkPaths, setNavWalkPaths] = useState<ActiveNavWalkPaths | null>(null);
-  const [activeLineFilter, setActiveLineFilter] = useState<string | null>(null);
+  const [navMapPreview, setNavMapPreview] = useState(false);
+  const [fitRouteNonce, setFitRouteNonce] = useState(0);
+  const [isMobileViewport, setIsMobileViewport] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth <= 780 : false
+  );
+  const [activeLineFilter, setActiveLineFilter] = useState<string[]>([]);
   const [lineFilterOpen, setLineFilterOpen] = useState(false);
+
+  useEffect(() => {
+    const mq = window.matchMedia('(max-width: 780px)');
+    const onChange = (e: MediaQueryListEvent) => {
+      setIsMobileViewport(e.matches);
+      if (!e.matches) {
+        setNavMapPreview(false);
+      }
+    };
+    setIsMobileViewport(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
 
   const [mapSearchQuery, setMapSearchQuery] = useState('');
   const [stopsSearchQuery, setStopsSearchQuery] = useState('');
@@ -309,6 +329,7 @@ export function App() {
       const stationId = resolveStationId(rawId);
       const st = stationById.get(stationId);
       setActiveNavigation(null);
+      setNavMapPreview(false);
       setSelectedStationId(stationId);
       setSelectedTrainId(null);
       setLineFilterOpen(false);
@@ -326,6 +347,7 @@ export function App() {
 
   const handleBackFromStop = useCallback(() => {
     setActiveNavigation(null);
+    setNavMapPreview(false);
     setSelectedStationId(null);
     if (window.location.pathname !== '/') {
       window.history.pushState({}, '', '/');
@@ -336,16 +358,19 @@ export function App() {
     (option: DestinationOption, destStation: Station, destinationLabel?: string) => {
       setSelectedTrainId(null);
       setLineFilterOpen(false);
+      setNavMapPreview(false);
       setActiveNavigation({ option, destStation, destinationLabel });
     },
     []
   );
 
   const handleBackFromNavigation = useCallback(() => {
+    setNavMapPreview(false);
     setActiveNavigation(null);
   }, []);
 
   const handleCloseNavigation = useCallback(() => {
+    setNavMapPreview(false);
     setActiveNavigation(null);
     setSelectedStationId(null);
     if (window.location.pathname !== '/') {
@@ -355,11 +380,17 @@ export function App() {
 
   const handleViewNavigationOnMap = useCallback(() => {
     setActiveView('map');
-  }, []);
+    setLineFilterOpen(false);
+    if (isMobileViewport) {
+      setNavMapPreview(true);
+    }
+    setFitRouteNonce((n) => n + 1);
+  }, [isMobileViewport]);
 
   const handleSwitchTab = useCallback((view: 'map' | 'stops') => {
     setActiveView(view);
     setLineFilterOpen(false);
+    setNavMapPreview(false);
     setActiveNavigation(null);
     setSelectedStationId(null);
     setSelectedTrainId(null);
@@ -371,13 +402,28 @@ export function App() {
   const handleViewSelectedOnMap = useCallback(() => {
     if (!selectedStation) return;
     setActiveView('map');
+    setLineFilterOpen(false);
+    if (isMobileViewport) {
+      setNavMapPreview(false);
+      setActiveNavigation(null);
+      setSelectedStationId(null);
+      if (window.location.pathname !== '/') {
+        window.history.pushState({}, '', '/');
+      }
+    }
     setFlyRequest({
       lat: selectedStation.lat,
       lon: selectedStation.lon,
       zoom: 15.2,
       nonce: Date.now(),
     });
-  }, [selectedStation]);
+  }, [selectedStation, isMobileViewport]);
+
+  const handleToggleLineFilter = useCallback((rid: string) => {
+    setActiveLineFilter((prev) =>
+      prev.includes(rid) ? prev.filter((id) => id !== rid) : [...prev, rid]
+    );
+  }, []);
 
   const handleToggleFavorite = useCallback(
     (rawId: string) => {
@@ -445,6 +491,7 @@ export function App() {
   const handleSelectTrain = useCallback((train: LiveTrain | null) => {
     if (train) {
       setActiveNavigation(null);
+      setNavMapPreview(false);
       setSelectedStationId(null);
       setLineFilterOpen(false);
       if (window.location.pathname !== '/') {
@@ -460,10 +507,11 @@ export function App() {
     (train: LiveTrain) => {
       setActiveView('map');
       setActiveNavigation(null);
+      setNavMapPreview(false);
       setSelectedStationId(null);
       setLineFilterOpen(false);
-      if (activeLineFilter && !routeMatchesFilter(train.routeId, activeLineFilter)) {
-        setActiveLineFilter(null);
+      if (activeLineFilter.length > 0 && !routeMatchesFilter(train.routeId, activeLineFilter)) {
+        setActiveLineFilter([]);
       }
       if (window.location.pathname !== '/') {
         window.history.pushState({}, '', '/');
@@ -769,7 +817,7 @@ export function App() {
 
   const visibleTrainCount = useMemo(() => {
     if (!liveData) return 0;
-    if (!activeLineFilter) return liveData.trainCount;
+    if (activeLineFilter.length === 0) return liveData.trainCount;
     return liveData.trains.filter((t) => routeMatchesFilter(t.routeId, activeLineFilter)).length;
   }, [liveData, activeLineFilter]);
 
@@ -899,6 +947,7 @@ export function App() {
         activeRoute={activeNavigation?.option ?? null}
         activeRouteDest={activeNavigation?.destStation ?? null}
         activeRouteWalkPaths={navWalkPaths}
+        fitRouteNonce={fitRouteNonce}
         favoriteIds={favoriteIds}
         activeLineFilter={activeLineFilter}
         userLocation={userLocation}
@@ -1028,14 +1077,21 @@ export function App() {
               <button
                 id="btn-line-filter"
                 type="button"
-                className={`filter-toggle-btn ${activeLineFilter || lineFilterOpen ? 'active' : ''}`}
+                className={`filter-toggle-btn ${activeLineFilter.length > 0 || lineFilterOpen ? 'active' : ''}`}
                 onClick={() => setLineFilterOpen((o) => !o)}
                 aria-expanded={lineFilterOpen}
               >
-                {activeLineFilter ? (
+                {activeLineFilter.length > 0 ? (
                   <>
-                    <RouteBullet routeId={activeLineFilter} size="sm" />
-                    <span>Line</span>
+                    <span className="filter-toggle-bullets">
+                      {activeLineFilter.slice(0, 3).map((rid) => (
+                        <RouteBullet key={rid} routeId={rid} size="sm" />
+                      ))}
+                      {activeLineFilter.length > 3 && (
+                        <span className="filter-toggle-extra">+{activeLineFilter.length - 3}</span>
+                      )}
+                    </span>
+                    {activeLineFilter.length === 1 && <span>Line</span>}
                   </>
                 ) : (
                   <>
@@ -1048,22 +1104,35 @@ export function App() {
               {lineFilterOpen && (
                 <div className="line-filter-popover" id="line-filter-popover">
                   <div className="section-head">
-                    <h2 className="section-label">Filter Live Map by Line</h2>
-                    {activeLineFilter && (
+                    <h2 className="section-label">
+                      Filter Live Map by Lines
+                      {activeLineFilter.length > 0 ? ` (${activeLineFilter.length})` : ''}
+                    </h2>
+                    <div className="line-filter-popover-actions">
+                      {activeLineFilter.length > 0 && (
+                        <button
+                          id="btn-clear-line-filter"
+                          type="button"
+                          className="section-action"
+                          onClick={() => setActiveLineFilter([])}
+                        >
+                          Show all
+                        </button>
+                      )}
                       <button
-                        id="btn-clear-line-filter"
+                        id="btn-close-line-filter"
                         type="button"
                         className="section-action"
-                        onClick={() => setActiveLineFilter(null)}
+                        onClick={() => setLineFilterOpen(false)}
                       >
-                        Show all
+                        Done
                       </button>
-                    )}
+                    </div>
                   </div>
                   <div className="line-filter-grid" role="group" aria-label="Filter subway lines">
                     {FILTER_ROUTES.map((rid) => {
-                      const selected = activeLineFilter === rid;
-                      const dimmed = activeLineFilter !== null && !selected;
+                      const selected = activeLineFilter.includes(rid);
+                      const dimmed = activeLineFilter.length > 0 && !selected;
                       return (
                         <button
                           key={rid}
@@ -1071,12 +1140,9 @@ export function App() {
                           className={`line-chip-bullet ${selected ? 'selected' : ''} ${
                             dimmed ? 'dimmed' : ''
                           }`}
-                          onClick={() => {
-                            setActiveLineFilter(selected ? null : rid);
-                            setLineFilterOpen(false);
-                          }}
+                          onClick={() => handleToggleLineFilter(rid)}
                           aria-pressed={selected}
-                          title={`Filter map to ${rid === 'GS' ? 'Shuttle' : rid} line`}
+                          title={`Toggle ${rid === 'GS' ? 'Shuttle' : rid} line filter`}
                         >
                           <RouteBullet routeId={rid} size="md" />
                         </button>
@@ -1103,7 +1169,11 @@ export function App() {
 
       {/* Map Floating Action Controls (Visible on Map View) */}
       {activeView === 'map' && (
-        <div className="map-fab-stack">
+        <div
+          className={`map-fab-stack ${
+            isMobileViewport && activeNavigation && navMapPreview ? 'above-nav-bar' : ''
+          }`}
+        >
           <button
             id="btn-locate-me"
             type="button"
@@ -1130,8 +1200,66 @@ export function App() {
         </div>
       )}
 
+      {/* Floating Route Preview Bar on Mobile when tapping "Map" from Directions */}
+      {activeView === 'map' && activeNavigation && navMapPreview && isMobileViewport && !selectedTrain && (() => {
+        const opt = activeNavigation.option;
+        const initWalkSec = navWalkPaths?.initial?.durationSec ?? opt.originWalkSec;
+        const lastLeg = opt.legs[opt.legs.length - 1];
+        const hasFinal = Boolean(opt.alightStation && opt.finalWalkMinutes);
+        const finalSec = hasFinal
+          ? navWalkPaths?.final?.durationSec ?? opt.finalWalkSec ?? (opt.finalWalkMinutes ?? 1) * 60
+          : 0;
+        const effArrive = hasFinal ? lastLeg.arriveTime + finalSec : opt.arriveTime;
+        const totalMin = Math.max(
+          1,
+          Math.round((initWalkSec + Math.max(60, effArrive - opt.departTime)) / 60)
+        );
+        return (
+          <div className="nav-map-bar" id="nav-map-preview-bar" role="region" aria-label="Active route map preview">
+            <div className="nav-map-bar-info">
+              <div className="nav-map-bar-title">
+                To {activeNavigation.destStation.name}
+              </div>
+              <div className="nav-map-bar-meta">
+                {opt.legs.map((leg, idx) => (
+                  <RouteBullet key={`${leg.tripId}-${idx}`} routeId={leg.routeId} size="sm" />
+                ))}
+                <span>
+                  {opt.connectionTiming ? '~' : ''}
+                  {totalMin} min &middot; {formatClockTime(effArrive)}
+                </span>
+              </div>
+            </div>
+            <div className="nav-map-bar-actions">
+              <button
+                id="btn-nav-show-steps"
+                type="button"
+                className="nav-map-steps-btn"
+                onClick={() => setNavMapPreview(false)}
+              >
+                <List size={14} />
+                <span>Steps</span>
+              </button>
+              <button
+                id="btn-nav-bar-close"
+                type="button"
+                className="icon-btn"
+                onClick={handleCloseNavigation}
+                aria-label="Close directions"
+                title="Close directions"
+              >
+                <X size={16} />
+              </button>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Selected Live Train Floating Inspector (Map View) */}
-      {activeView === 'map' && selectedTrain && !selectedStation && !activeNavigation && (
+      {activeView === 'map' &&
+        selectedTrain &&
+        !selectedStation &&
+        (!activeNavigation || navMapPreview) && (
         <TrainInspector
           train={selectedTrain}
           nowMs={nowMs}
@@ -1472,7 +1600,7 @@ export function App() {
       )}
 
       {/* STOP DEPARTURES & STEP-BY-STEP NAVIGATION VIEW (Opens cleanly from EITHER Map or Destinations & Favorites) */}
-      {(activeNavigation || selectedStation) && (
+      {(activeNavigation || selectedStation) && !(activeNavigation && navMapPreview && isMobileViewport) && (
         <>
           {activeView === 'stops' && (
             <div
@@ -1498,7 +1626,7 @@ export function App() {
                 userLocation={userLocation}
                 nowMs={nowMs}
                 backLabel={selectedStation ? selectedStation.name : 'Back'}
-                showViewOnMap={activeView === 'stops'}
+                showViewOnMap={isMobileViewport || activeView === 'stops'}
                 onBack={handleBackFromNavigation}
                 onViewOnMap={handleViewNavigationOnMap}
                 onClose={handleCloseNavigation}

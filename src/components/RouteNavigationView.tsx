@@ -168,7 +168,7 @@ export function RouteNavigationView({
           <span>{backLabel}</span>
         </button>
 
-        <div className="stop-view-actions">
+        <div className="header-actions">
           {showViewOnMap && onViewOnMap && (
             <button
               id="btn-nav-view-on-map"

@@ -61,19 +61,30 @@ export function isExpressRoute(routeId: string): boolean {
   return routeId.endsWith('X') && routeId.length === 2;
 }
 
-export function routeMatchesFilter(routeId: string, activeFilter: string | null): boolean {
-  if (!activeFilter) return true;
-  if (routeId === activeFilter) return true;
-  if (activeFilter === '6' && routeId === '6X') return true;
-  if (activeFilter === '7' && routeId === '7X') return true;
-  if (activeFilter === 'F' && routeId === 'FX') return true;
-  if (activeFilter === 'GS' && (routeId === 'GS' || routeId === 'FS' || routeId === 'H' || routeId === 'S')) {
+function routeMatchesSingleFilter(routeId: string, filter: string): boolean {
+  if (routeId === filter) return true;
+  if (filter === '6' && routeId === '6X') return true;
+  if (filter === '7' && routeId === '7X') return true;
+  if (filter === 'F' && routeId === 'FX') return true;
+  if (filter === 'GS' && (routeId === 'GS' || routeId === 'FS' || routeId === 'H' || routeId === 'S')) {
     return true;
   }
-  if (activeFilter === 'PATH' && routeId.startsWith('PATH')) {
+  if (filter === 'PATH' && routeId.startsWith('PATH')) {
     return true;
   }
   return false;
+}
+
+export function routeMatchesFilter(
+  routeId: string,
+  activeFilter: string | readonly string[] | null
+): boolean {
+  if (!activeFilter) return true;
+  if (Array.isArray(activeFilter)) {
+    if (activeFilter.length === 0) return true;
+    return activeFilter.some((f) => routeMatchesSingleFilter(routeId, f));
+  }
+  return routeMatchesSingleFilter(routeId, activeFilter as string);
 }
 
 export function formatMinutesAway(
