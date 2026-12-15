@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
-  ArrowLeft,
   ArrowLeftRight,
   ChevronDown,
   ChevronRight,
@@ -11,7 +10,6 @@ import {
   LocateFixed,
   Map as MapIcon,
   MapPin,
-  X,
 } from 'lucide-react';
 import type { LiveTrain, ParentStop, Station, StaticSubwayData, SubwayEntranceTuple } from '../types';
 import type { LiveClientSnapshot } from '../services/mtaClient';
@@ -52,11 +50,11 @@ interface RouteNavigationViewProps {
   liveData: LiveClientSnapshot | null;
   userLocation: UserLocation | null;
   nowMs: number;
-  backLabel: string;
+  backLabel?: string;
   showViewOnMap?: boolean;
-  onBack: () => void;
+  onBack?: () => void;
   onViewOnMap?: () => void;
-  onClose: () => void;
+  onClose?: () => void;
   onSelectStation: (stationId: string) => void;
   onTrackTrain: (train: LiveTrain) => void;
   onHighlightExit?: (exit: { lat: number; lon: number; label: string } | null) => void;
@@ -127,11 +125,8 @@ export function RouteNavigationView({
   liveData,
   userLocation,
   nowMs,
-  backLabel,
   showViewOnMap,
-  onBack,
   onViewOnMap,
-  onClose,
   onSelectStation,
   onTrackTrain,
   onHighlightExit,
@@ -330,19 +325,12 @@ export function RouteNavigationView({
 
   return (
     <div className="nav-view" id="route-navigation-view" aria-label="Step-by-step transit directions">
-      {/* Top Bar */}
-      <div className="stop-view-topbar">
-        <button
-          id="btn-nav-back"
-          type="button"
-          className="back-btn"
-          onClick={onBack}
-        >
-          <ArrowLeft size={15} />
-          <span>{backLabel}</span>
-        </button>
-
-        <div className="header-actions">
+      {/* Trip Summary Hero (Back & Destination Name live in the unified top bar) */}
+      <div className="nav-hero">
+        <div className="nav-hero-top-row">
+          <div className="nav-hero-eyebrow">
+            {destinationLabel ? `${destinationLabel} · Directions` : 'Step-by-step directions'}
+          </div>
           {showViewOnMap && onViewOnMap && (
             <button
               id="btn-nav-view-on-map"
@@ -355,23 +343,6 @@ export function RouteNavigationView({
               <span>Map</span>
             </button>
           )}
-          <button
-            id="btn-nav-close"
-            type="button"
-            className="icon-btn"
-            onClick={onClose}
-            aria-label="Close directions"
-            title="Close directions"
-          >
-            <X size={16} />
-          </button>
-        </div>
-      </div>
-
-      {/* Trip Summary Hero */}
-      <div className="nav-hero">
-        <div className="nav-hero-eyebrow">
-          {destinationLabel ? `${destinationLabel} · Directions` : 'Step-by-step directions'}
         </div>
         <h2 className="nav-hero-title">To {destStation.name}</h2>
 

@@ -168,9 +168,9 @@ button {
 .top-nav-left {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   min-width: 0;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
 }
 
 .brand-pill {
@@ -319,7 +319,62 @@ button {
 
 .map-search-wrap {
   position: relative;
-  width: 304px;
+  width: 362px;
+}
+
+.top-title-bar {
+  width: 362px;
+  height: 46px;
+  padding: 0 14px 0 13px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-hairline);
+  background: var(--surface-primary);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  box-shadow: var(--shadow-md);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.top-title-icon {
+  color: var(--ink-primary);
+  flex-shrink: 0;
+}
+
+.top-title-text {
+  font-size: 14.5px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: var(--ink-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.stop-hero-top-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.stop-hero-meta {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding-top: 2px;
+}
+
+.nav-hero-top-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
 }
 
 .map-search-input {
@@ -1718,6 +1773,14 @@ button.arrival-row.clickable:hover .arrival-chevron {
     min-width: 0;
   }
 
+  .top-title-bar {
+    flex: 1;
+    width: 100%;
+    min-width: 0;
+    height: 42px;
+    padding: 0 12px 0 13px;
+  }
+
   .map-search-input {
     height: 42px;
     font-size: 14px;
@@ -1771,35 +1834,8 @@ button.arrival-row.clickable:hover .arrival-chevron {
     bottom: calc(env(safe-area-inset-bottom) + 14px);
   }
 
-  /* Destinations & Favorites Window covers the mobile map while keeping top search + Star toggle visible */
-  .saved-window-panel {
-    top: 0;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    width: 100%;
-    max-width: 100%;
-    border-radius: 0;
-    border: none;
-    box-shadow: none;
-    z-index: 40;
-    padding-top: calc(max(10px, env(safe-area-inset-top)) + 52px);
-    padding-bottom: env(safe-area-inset-bottom);
-  }
-
-  .saved-window-header {
-    border-top: 1px solid var(--border-hairline);
-  }
-
-  .saved-window-scroll {
-    padding: 12px 14px 28px;
-  }
-
-  .stops-grid {
-    grid-template-columns: 1fr;
-  }
-
-  /* Full-screen Stop Departures View on Mobile (no drag bugs!) */
+  /* Favorites, Location Details, and Navigation Windows cover the mobile map below the persistent top bar */
+  .saved-window-panel,
   .stop-drawer-panel,
   .stop-drawer-panel.over-stops {
     top: 0;
@@ -1811,9 +1847,24 @@ button.arrival-row.clickable:hover .arrival-chevron {
     transform: none;
     border-radius: 0;
     border: none;
-    z-index: 60;
-    padding-top: env(safe-area-inset-top);
+    box-shadow: none;
+    z-index: 40;
+    padding-top: calc(max(10px, env(safe-area-inset-top)) + 58px);
     padding-bottom: env(safe-area-inset-bottom);
+  }
+
+  .saved-window-scroll,
+  .stop-view,
+  .nav-view {
+    border-top: 1px solid var(--border-hairline);
+  }
+
+  .saved-window-scroll {
+    padding: 12px 14px 28px;
+  }
+
+  .stops-grid {
+    grid-template-columns: 1fr;
   }
 
   /* Fixed Native-Style Bottom Tab Bar */

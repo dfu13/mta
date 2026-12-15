@@ -2,14 +2,11 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDown,
-  ArrowLeft,
   ArrowUp,
   ChevronDown,
   ChevronRight,
   ChevronUp,
-  Map as MapIcon,
   MapPin,
-  RefreshCw,
   Route,
   Star,
 } from 'lucide-react';
@@ -51,7 +48,7 @@ interface LocationDetailsViewProps {
   allStationsById: Map<string, Station>;
   transferWalkSec?: Record<string, number>;
   liveData: LiveClientSnapshot | null;
-  isRefreshing: boolean;
+  isRefreshing?: boolean;
   isFavorite: boolean;
   savedDestinations: SavedDestination[];
   routeToLocation: DestinationRouteResult | null;
@@ -59,11 +56,11 @@ interface LocationDetailsViewProps {
   hasNycLocation: boolean;
   userLocation: UserLocation | null;
   nowMs: number;
-  backLabel: string;
+  backLabel?: string;
   showViewOnMap?: boolean;
-  onBack: () => void;
+  onBack?: () => void;
   onViewOnMap?: () => void;
-  onRefresh: () => void;
+  onRefresh?: () => void;
   onToggleFavorite: (stationId: string) => void;
   onAddStationDestination: (stationId: string) => void;
   onSavePinDestination: (pin: PinnedLocation) => void;
@@ -106,7 +103,6 @@ export function LocationDetailsView({
   allStationsById,
   transferWalkSec,
   liveData,
-  isRefreshing,
   isFavorite,
   savedDestinations,
   routeToLocation,
@@ -114,11 +110,6 @@ export function LocationDetailsView({
   hasNycLocation,
   userLocation,
   nowMs,
-  backLabel,
-  showViewOnMap,
-  onBack,
-  onViewOnMap,
-  onRefresh,
   onToggleFavorite,
   onAddStationDestination,
   onSavePinDestination,
@@ -385,128 +376,94 @@ export function LocationDetailsView({
       id="location-details-view"
       aria-label={station ? 'Station details' : 'Location details'}
     >
-      {/* Shared Top Bar */}
-      <div className="stop-view-topbar">
-        <button
-          id="btn-back-to-map"
-          type="button"
-          className="back-btn"
-          onClick={onBack}
-        >
-          <ArrowLeft size={15} />
-          <span>{backLabel}</span>
-        </button>
+      {/* Location Hero (Title & Navigation live in the unified top bar) */}
+      <div className="stop-view-hero">
+        <div className="stop-hero-top-row">
+          <div className="stop-hero-meta">
+            {pin && (
+              <div className="pin-view-eyebrow">
+                <MapPin size={12} />
+                <span>{primarySaved ? 'Saved Destination' : 'Pinned Location'}</span>
+              </div>
+            )}
+            <div className="stop-view-subtitle" style={{ marginTop: 0 }}>
+              <span>
+                {station ? station.borough : `${pin!.lat.toFixed(4)}, ${pin!.lon.toFixed(4)}`}
+              </span>
+              {distanceText && (
+                <>
+                  <span>&middot;</span>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                    <MapPin size={12} />
+                    {distanceText}
+                  </span>
+                </>
+              )}
+              {updatedSecAgo !== null && (
+                <>
+                  <span>&middot;</span>
+                  <span>Updated {updatedSecAgo < 3 ? 'just now' : `${updatedSecAgo}s ago`}</span>
+                </>
+              )}
+            </div>
+          </div>
 
-        <div className="header-actions">
-          {showViewOnMap && onViewOnMap && (
-            <button
-              id="btn-view-on-map"
-              type="button"
-              className="icon-btn"
-              onClick={onViewOnMap}
-              title="Show location on map"
-              aria-label="Show location on map"
-            >
-              <MapIcon size={15} />
-            </button>
-          )}
+          <div className="header-actions">
+            {station ? (
+              <>
+                <button
+                  id="btn-set-destination"
+                  type="button"
+                  className={`icon-btn ${primarySaved ? 'is-dest' : ''}`}
+                  onClick={() =>
+                    primarySaved
+                      ? onEditDestination(primarySaved)
+                      : onAddStationDestination(station.id)
+                  }
+                  title={
+                    primarySaved
+                      ? `Edit ${primarySaved.label} destination`
+                      : 'Save as destination'
+                  }
+                  aria-label={
+                    primarySaved
+                      ? `Edit ${primarySaved.label} destination`
+                      : 'Save as destination'
+                  }
+                >
+                  <MapPin size={15} />
+                </button>
 
-          <button
-            id="btn-refresh-location"
-            type="button"
-            className={`icon-btn ${isRefreshing ? 'spinning' : ''}`}
-            onClick={onRefresh}
-            title={station ? 'Refresh arrivals' : 'Refresh live routes'}
-            aria-label={station ? 'Refresh arrivals' : 'Refresh live routes'}
-          >
-            <RefreshCw size={15} />
-          </button>
-
-          {station ? (
-            <>
+                <button
+                  id="btn-toggle-favorite"
+                  type="button"
+                  className={`favorite-pill-btn ${isFavorite ? 'is-fav' : ''}`}
+                  onClick={() => onToggleFavorite(station.id)}
+                  aria-pressed={isFavorite}
+                >
+                  <Star size={14} fill={isFavorite ? 'currentColor' : 'none'} />
+                  <span>{isFavorite ? 'Saved' : 'Save'}</span>
+                </button>
+              </>
+            ) : (
               <button
                 id="btn-set-destination"
                 type="button"
-                className={`icon-btn ${primarySaved ? 'is-dest' : ''}`}
+                className={`favorite-pill-btn ${primarySaved ? 'is-dest-pill' : ''}`}
                 onClick={() =>
-                  primarySaved ? onEditDestination(primarySaved) : onAddStationDestination(station.id)
+                  primarySaved ? onEditDestination(primarySaved) : onSavePinDestination(pin!)
                 }
                 title={
                   primarySaved
                     ? `Edit ${primarySaved.label} destination`
-                    : 'Save as destination'
-                }
-                aria-label={
-                  primarySaved
-                    ? `Edit ${primarySaved.label} destination`
-                    : 'Save as destination'
+                    : 'Save location as destination'
                 }
               >
-                <MapPin size={15} />
+                <MapPin size={14} />
+                <span>{primarySaved ? primarySaved.label : 'Save destination'}</span>
               </button>
-
-              <button
-                id="btn-toggle-favorite"
-                type="button"
-                className={`favorite-pill-btn ${isFavorite ? 'is-fav' : ''}`}
-                onClick={() => onToggleFavorite(station.id)}
-                aria-pressed={isFavorite}
-              >
-                <Star size={14} fill={isFavorite ? 'currentColor' : 'none'} />
-                <span>{isFavorite ? 'Favorited' : 'Favorite'}</span>
-              </button>
-            </>
-          ) : (
-            <button
-              id="btn-set-destination"
-              type="button"
-              className={`favorite-pill-btn ${primarySaved ? 'is-dest-pill' : ''}`}
-              onClick={() =>
-                primarySaved ? onEditDestination(primarySaved) : onSavePinDestination(pin!)
-              }
-              title={
-                primarySaved
-                  ? `Edit ${primarySaved.label} destination`
-                  : 'Save location as destination'
-              }
-            >
-              <MapPin size={14} />
-              <span>{primarySaved ? primarySaved.label : 'Save destination'}</span>
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* Shared Location Hero */}
-      <div className="stop-view-hero">
-        {pin && (
-          <div className="pin-view-eyebrow">
-            <MapPin size={12} />
-            <span>{primarySaved ? 'Saved Destination' : 'Pinned Location'}</span>
+            )}
           </div>
-        )}
-
-        <h2 className="stop-view-title">{station ? station.name : pin!.label}</h2>
-
-        <div className="stop-view-subtitle">
-          <span>
-            {station ? station.borough : `${pin!.lat.toFixed(4)}, ${pin!.lon.toFixed(4)}`}
-          </span>
-          {distanceText && (
-            <>
-              <span>&middot;</span>
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
-                <MapPin size={12} />
-                {distanceText}
-              </span>
-            </>
-          )}
-          {updatedSecAgo !== null && (
-            <>
-              <span>&middot;</span>
-              <span>Updated {updatedSecAgo < 3 ? 'just now' : `${updatedSecAgo}s ago`}</span>
-            </>
-          )}
         </div>
 
         {savedDestinations.length > 0 && (
