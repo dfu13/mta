@@ -28,6 +28,7 @@ import type {
   WalkEstimate,
 } from './types';
 import {
+  checkAndRefreshStaticData,
   fetchLiveMtaSnapshot,
   loadStaticSubwayData,
   type LiveClientSnapshot,
@@ -257,11 +258,45 @@ export function App() {
     return () => window.clearInterval(timer);
   }, []);
 
-  // Load static GTFS network directly from /subway-static.json
+  // Load static GTFS network (instant from Cache API when cached, with tiny
+  // /data-version.json check on startup, tab resume, and every 6 hours)
   useEffect(() => {
-    loadStaticSubwayData()
-      .then((data) => setStaticData(data))
+    let cancelled = false;
+    let lastVersionCheckMs = Date.now();
+    const PERIODIC_CHECK_MS = 6 * 60 * 60 * 1000;
+    const VISIBILITY_COOLDOWN_MS = 30 * 60 * 1000;
+
+    const onUpdate = (fresh: StaticSubwayData) => {
+      if (!cancelled) setStaticData(fresh);
+    };
+
+    loadStaticSubwayData({ onUpdate })
+      .then((data) => {
+        if (!cancelled) setStaticData(data);
+      })
       .catch((err) => console.error('Failed to load static GTFS data:', err));
+
+    const runCheck = () => {
+      lastVersionCheckMs = Date.now();
+      void checkAndRefreshStaticData(onUpdate);
+    };
+
+    const timer = window.setInterval(runCheck, PERIODIC_CHECK_MS);
+    const onVisibilityChange = () => {
+      if (
+        document.visibilityState === 'visible' &&
+        Date.now() - lastVersionCheckMs >= VISIBILITY_COOLDOWN_MS
+      ) {
+        runCheck();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
   }, []);
 
   // Fetch live MTA GTFS-RT v2 feeds directly in the browser every 15s

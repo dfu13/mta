@@ -165,13 +165,78 @@ async function fetchServiceAlerts(staticData: StaticSubwayData): Promise<Service
   }
 }
 
-export async function loadStaticSubwayData(): Promise<StaticSubwayData> {
-  const [subwayRes, pathSchedRes, entrancesRes] = await Promise.all([
-    fetch('/subway-static.json'),
-    fetch('/path-schedule.json').catch(() => null),
-    fetch('/subway-entrances.json').catch(() => null),
-  ]);
-  if (!subwayRes.ok) throw new Error('Failed to load static NYC subway data');
+const STATIC_CACHE_NAME = 'mta-static-data-v1';
+const STATIC_META_STORAGE_KEY = 'mta_davidrayfu_static_cache_meta_v1';
+const DATA_VERSION_URL = '/data-version.json';
+const STATIC_URLS = {
+  subwayStatic: '/subway-static.json',
+  pathSchedule: '/path-schedule.json',
+  subwayEntrances: '/subway-entrances.json',
+} as const;
+
+type StaticFileKey = keyof typeof STATIC_URLS;
+
+interface StaticDataVersionManifest {
+  version: string;
+  files: Record<StaticFileKey, string>;
+}
+
+interface CachedStaticMeta {
+  version: string;
+  files: Record<StaticFileKey, string>;
+  checkedAt: number;
+}
+
+function readStaticCacheMeta(): CachedStaticMeta | null {
+  try {
+    const raw = window.localStorage.getItem(STATIC_META_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<CachedStaticMeta>;
+    if (
+      typeof parsed.version !== 'string' ||
+      !parsed.files ||
+      typeof parsed.files.subwayStatic !== 'string' ||
+      typeof parsed.files.pathSchedule !== 'string' ||
+      typeof parsed.files.subwayEntrances !== 'string'
+    ) {
+      return null;
+    }
+    return {
+      version: parsed.version,
+      files: {
+        subwayStatic: parsed.files.subwayStatic,
+        pathSchedule: parsed.files.pathSchedule,
+        subwayEntrances: parsed.files.subwayEntrances,
+      },
+      checkedAt: typeof parsed.checkedAt === 'number' ? parsed.checkedAt : 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeStaticCacheMeta(meta: CachedStaticMeta): void {
+  try {
+    window.localStorage.setItem(STATIC_META_STORAGE_KEY, JSON.stringify(meta));
+  } catch {
+    // Ignore storage quota or private browsing errors
+  }
+}
+
+async function openStaticCache(): Promise<Cache | null> {
+  if (typeof window === 'undefined' || !('caches' in window)) return null;
+  try {
+    return await window.caches.open(STATIC_CACHE_NAME);
+  } catch {
+    return null;
+  }
+}
+
+async function assembleStaticSubwayData(
+  subwayRes: Response,
+  pathSchedRes: Response | null,
+  entrancesRes: Response | null
+): Promise<StaticSubwayData> {
   const data = (await subwayRes.json()) as StaticSubwayData;
   if (pathSchedRes && pathSchedRes.ok) {
     try {
@@ -191,6 +256,187 @@ export async function loadStaticSubwayData(): Promise<StaticSubwayData> {
     }
   }
   return data;
+}
+
+async function readCachedStaticData(cache: Cache): Promise<StaticSubwayData | null> {
+  try {
+    const [subwayRes, pathSchedRes, entrancesRes] = await Promise.all([
+      cache.match(STATIC_URLS.subwayStatic),
+      cache.match(STATIC_URLS.pathSchedule),
+      cache.match(STATIC_URLS.subwayEntrances),
+    ]);
+    if (!subwayRes || !subwayRes.ok) return null;
+    return await assembleStaticSubwayData(subwayRes, pathSchedRes ?? null, entrancesRes ?? null);
+  } catch {
+    return null;
+  }
+}
+
+async function fetchRemoteVersionManifest(): Promise<StaticDataVersionManifest | null> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 5000);
+  try {
+    const res = await fetch(DATA_VERSION_URL, {
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+    const json = (await res.json()) as Partial<StaticDataVersionManifest>;
+    if (
+      typeof json.version !== 'string' ||
+      !json.files ||
+      typeof json.files.subwayStatic !== 'string' ||
+      typeof json.files.pathSchedule !== 'string' ||
+      typeof json.files.subwayEntrances !== 'string'
+    ) {
+      return null;
+    }
+    return {
+      version: json.version,
+      files: {
+        subwayStatic: json.files.subwayStatic,
+        pathSchedule: json.files.pathSchedule,
+        subwayEntrances: json.files.subwayEntrances,
+      },
+    };
+  } catch {
+    return null;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+let inFlightVersionCheck: Promise<boolean> | null = null;
+
+/**
+ * Fetches the tiny /data-version.json manifest (~150 bytes) and only downloads
+ * individual static JSON files whose version hash differs from the local cache.
+ */
+export async function checkAndRefreshStaticData(
+  onUpdate?: (data: StaticSubwayData) => void
+): Promise<boolean> {
+  if (inFlightVersionCheck) return inFlightVersionCheck;
+
+  inFlightVersionCheck = (async () => {
+    const cache = await openStaticCache();
+    if (!cache) return false;
+
+    const remote = await fetchRemoteVersionManifest();
+    if (!remote) return false;
+
+    const localMeta = readStaticCacheMeta();
+    const keys: StaticFileKey[] = ['subwayStatic', 'pathSchedule', 'subwayEntrances'];
+
+    const existingMatches = await Promise.all(
+      keys.map((key) => cache.match(STATIC_URLS[key]).then((r) => Boolean(r && r.ok)))
+    );
+
+    const changedKeys = keys.filter(
+      (key, idx) => !existingMatches[idx] || !localMeta || localMeta.files[key] !== remote.files[key]
+    );
+
+    if (changedKeys.length === 0) {
+      writeStaticCacheMeta({
+        version: remote.version,
+        files: remote.files,
+        checkedAt: Date.now(),
+      });
+      return false;
+    }
+
+    const updatedFiles: Record<StaticFileKey, string> = localMeta
+      ? { ...localMeta.files }
+      : { subwayStatic: '', pathSchedule: '', subwayEntrances: '' };
+
+    let anyUpdated = false;
+    await Promise.all(
+      changedKeys.map(async (key) => {
+        try {
+          const res = await fetch(STATIC_URLS[key], { cache: 'no-cache' });
+          if (res.ok) {
+            await cache.put(STATIC_URLS[key], res.clone());
+            updatedFiles[key] = remote.files[key];
+            anyUpdated = true;
+          }
+        } catch {
+          // Keep existing cached copy if network fails for this file
+        }
+      })
+    );
+
+    if (!anyUpdated) return false;
+
+    const allMatchRemote = keys.every((k) => updatedFiles[k] === remote.files[k]);
+    writeStaticCacheMeta({
+      version: allMatchRemote ? remote.version : localMeta?.version ?? '',
+      files: updatedFiles,
+      checkedAt: Date.now(),
+    });
+
+    if (onUpdate) {
+      const fresh = await readCachedStaticData(cache);
+      if (fresh) onUpdate(fresh);
+    }
+    return true;
+  })().finally(() => {
+    inFlightVersionCheck = null;
+  });
+
+  return inFlightVersionCheck;
+}
+
+export async function loadStaticSubwayData(options?: {
+  onUpdate?: (data: StaticSubwayData) => void;
+}): Promise<StaticSubwayData> {
+  const cache = await openStaticCache();
+
+  // Fast path: serve immediately from local Cache API (~10ms), then check tiny
+  // /data-version.json in the background to pull only files whose version changed.
+  if (cache) {
+    const cached = await readCachedStaticData(cache);
+    if (cached) {
+      void checkAndRefreshStaticData(options?.onUpdate);
+      return cached;
+    }
+  }
+
+  // Cold start: fetch version manifest + static files in parallel and populate cache.
+  const [manifest, subwayRes, pathSchedRes, entrancesRes] = await Promise.all([
+    fetchRemoteVersionManifest(),
+    fetch(STATIC_URLS.subwayStatic),
+    fetch(STATIC_URLS.pathSchedule).catch(() => null),
+    fetch(STATIC_URLS.subwayEntrances).catch(() => null),
+  ]);
+  if (!subwayRes.ok) throw new Error('Failed to load static NYC subway data');
+
+  if (cache) {
+    const cacheWrites: Promise<void>[] = [cache.put(STATIC_URLS.subwayStatic, subwayRes.clone())];
+    if (pathSchedRes && pathSchedRes.ok) {
+      cacheWrites.push(cache.put(STATIC_URLS.pathSchedule, pathSchedRes.clone()));
+    }
+    if (entrancesRes && entrancesRes.ok) {
+      cacheWrites.push(cache.put(STATIC_URLS.subwayEntrances, entrancesRes.clone()));
+    }
+    void Promise.all(cacheWrites)
+      .then(() => {
+        if (manifest) {
+          writeStaticCacheMeta({
+            version: manifest.version,
+            files: {
+              subwayStatic: manifest.files.subwayStatic,
+              pathSchedule: pathSchedRes?.ok ? manifest.files.pathSchedule : '',
+              subwayEntrances: entrancesRes?.ok ? manifest.files.subwayEntrances : '',
+            },
+            checkedAt: Date.now(),
+          });
+        }
+      })
+      .catch(() => {
+        // Ignore cache write errors
+      });
+  }
+
+  return assembleStaticSubwayData(subwayRes, pathSchedRes, entrancesRes);
 }
 
 export async function fetchLiveMtaSnapshot(

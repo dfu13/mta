@@ -16,9 +16,67 @@ export const WALK_MINUTES_PER_MILE = 20;
 const LAT_CELL_DEG = 0.0004; // ~44.5 m
 const LON_CELL_DEG = 0.00052; // ~44 m at NYC latitude (~40.75 N)
 const MAX_CACHED_CELLS = 16;
+const WALK_CACHE_STORAGE_KEY = 'mta_davidrayfu_walk_cache_v1';
+const WALK_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+const MAX_PERSISTED_CELLS = 12;
 
-const cellCache = new Map<string, Map<string, WalkEstimate>>();
+interface PersistedWalkCell {
+  t: number; // updatedAt epoch ms
+  e: Record<string, [number, number]>; // stationId -> [distanceMiles, durationSec]
+}
+
+const cellCache = new Map<string, { updatedAt: number; estimates: Map<string, WalkEstimate> }>();
 let errorCooldownUntilMs = 0;
+
+function hydrateWalkCellCache(): void {
+  try {
+    const raw = window.localStorage.getItem(WALK_CACHE_STORAGE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as Record<string, PersistedWalkCell>;
+    const now = Date.now();
+    for (const [cellKey, entry] of Object.entries(parsed)) {
+      if (!entry || typeof entry.t !== 'number' || now - entry.t > WALK_CACHE_TTL_MS) continue;
+      if (!entry.e || typeof entry.e !== 'object') continue;
+      const estimates = new Map<string, WalkEstimate>();
+      for (const [stationId, tuple] of Object.entries(entry.e)) {
+        if (Array.isArray(tuple) && tuple.length === 2) {
+          estimates.set(stationId, {
+            distanceMiles: tuple[0],
+            durationSec: tuple[1],
+            routed: true,
+          });
+        }
+      }
+      if (estimates.size > 0) {
+        cellCache.set(cellKey, { updatedAt: entry.t, estimates });
+      }
+    }
+  } catch {
+    // Ignore corrupted or unavailable localStorage
+  }
+}
+
+function persistWalkCellCache(): void {
+  try {
+    const now = Date.now();
+    const entries = Array.from(cellCache.entries())
+      .filter(([, v]) => v.estimates.size > 0 && now - v.updatedAt <= WALK_CACHE_TTL_MS)
+      .slice(-MAX_PERSISTED_CELLS);
+    const out: Record<string, PersistedWalkCell> = {};
+    for (const [cellKey, val] of entries) {
+      const rec: Record<string, [number, number]> = {};
+      for (const [stationId, est] of val.estimates.entries()) {
+        rec[stationId] = [Number(est.distanceMiles.toFixed(3)), est.durationSec];
+      }
+      out[cellKey] = { t: val.updatedAt, e: rec };
+    }
+    window.localStorage.setItem(WALK_CACHE_STORAGE_KEY, JSON.stringify(out));
+  } catch {
+    // Ignore quota or private browsing errors
+  }
+}
+
+hydrateWalkCellCache();
 
 export function getOriginCellKey(lat: number, lon: number): string {
   return `${Math.round(lat / LAT_CELL_DEG)}:${Math.round(lon / LON_CELL_DEG)}`;
@@ -61,16 +119,24 @@ export function estimateFallbackWalk(straightMiles: number): WalkEstimate {
 }
 
 /**
- * Returns any already-cached street-grid walk estimates for this ~45m GPS cell.
+ * Returns any already-cached street-grid walk estimates for this ~45m GPS cell
+ * (expired entries older than WALK_CACHE_TTL_MS are automatically evicted).
  */
 export function getCachedWalksForOrigin(lat: number, lon: number): Map<string, WalkEstimate> | null {
-  return cellCache.get(getOriginCellKey(lat, lon)) ?? null;
+  const key = getOriginCellKey(lat, lon);
+  const entry = cellCache.get(key);
+  if (!entry) return null;
+  if (Date.now() - entry.updatedAt > WALK_CACHE_TTL_MS) {
+    cellCache.delete(key);
+    return null;
+  }
+  return entry.estimates;
 }
 
 /**
  * Fetches true OSM street-grid pedestrian walking times & distances from `origin`
  * to up to `MAX_WALK_MATRIX_TARGETS` candidate stations in a single batched Valhalla
- * `sources_to_targets` matrix call. Results are cached per ~45m GPS cell.
+ * `sources_to_targets` matrix call. Results are cached per ~45m GPS cell with a 7-day TTL.
  */
 export async function fetchPedestrianWalkMatrix(
   originLat: number,
@@ -79,15 +145,21 @@ export async function fetchPedestrianWalkMatrix(
   signal?: AbortSignal
 ): Promise<Map<string, WalkEstimate>> {
   const cellKey = getOriginCellKey(originLat, originLon);
-  let cell = cellCache.get(cellKey);
-  if (!cell) {
-    cell = new Map();
+  const now = Date.now();
+  let entry = cellCache.get(cellKey);
+  if (entry && now - entry.updatedAt > WALK_CACHE_TTL_MS) {
+    cellCache.delete(cellKey);
+    entry = undefined;
+  }
+  if (!entry) {
+    entry = { updatedAt: now, estimates: new Map() };
     if (cellCache.size >= MAX_CACHED_CELLS) {
       const oldestKey = cellCache.keys().next().value;
       if (oldestKey !== undefined) cellCache.delete(oldestKey);
     }
-    cellCache.set(cellKey, cell);
+    cellCache.set(cellKey, entry);
   }
+  const cell = entry.estimates;
 
   const missing: Array<{ station: Station; lat: number; lon: number }> = [];
   for (const st of candidateStations) {
@@ -152,18 +224,18 @@ export async function fetchPedestrianWalkMatrix(
     }
 
     for (let i = 0; i < missing.length && i < row.length; i++) {
-      const entry = row[i];
+      const item = row[i];
       const st = missing[i].station;
       if (
-        entry &&
-        typeof entry.time === 'number' &&
-        Number.isFinite(entry.time) &&
-        typeof entry.distance === 'number' &&
-        Number.isFinite(entry.distance)
+        item &&
+        typeof item.time === 'number' &&
+        Number.isFinite(item.time) &&
+        typeof item.distance === 'number' &&
+        Number.isFinite(item.distance)
       ) {
         cell.set(st.id, {
-          distanceMiles: Math.max(0, entry.distance),
-          durationSec: Math.max(0, Math.round(entry.time)),
+          distanceMiles: Math.max(0, item.distance),
+          durationSec: Math.max(0, Math.round(item.time)),
           routed: true,
         });
       } else {
@@ -176,6 +248,8 @@ export async function fetchPedestrianWalkMatrix(
       }
     }
 
+    entry.updatedAt = Date.now();
+    persistWalkCellCache();
     return new Map(cell);
   } catch {
     if (!signal?.aborted) {
@@ -345,8 +419,44 @@ export async function fetchPedestrianWalkPath(
 }
 
 const VALHALLA_LOCATE_URL = 'https://valhalla1.openstreetmap.de/locate';
-const exitStreetNameCache = new Map<string, string>();
+const EXIT_NAMES_STORAGE_KEY = 'mta_davidrayfu_exit_names_v1';
 const MAX_EXIT_NAME_CACHE = 400;
+const MAX_PERSISTED_EXIT_NAMES = 160;
+const exitStreetNameCache = new Map<string, { v: string; t: number }>();
+
+function hydrateExitStreetNameCache(): void {
+  try {
+    const raw = window.localStorage.getItem(EXIT_NAMES_STORAGE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as Record<string, { v: string; t: number }>;
+    const now = Date.now();
+    for (const [k, entry] of Object.entries(parsed)) {
+      if (entry && typeof entry.v === 'string' && typeof entry.t === 'number' && now - entry.t <= WALK_CACHE_TTL_MS) {
+        exitStreetNameCache.set(k, entry);
+      }
+    }
+  } catch {
+    // Ignore corrupted or unavailable localStorage
+  }
+}
+
+function persistExitStreetNameCache(): void {
+  try {
+    const now = Date.now();
+    const entries = Array.from(exitStreetNameCache.entries())
+      .filter(([, entry]) => now - entry.t <= WALK_CACHE_TTL_MS)
+      .slice(-MAX_PERSISTED_EXIT_NAMES);
+    const out: Record<string, { v: string; t: number }> = {};
+    for (const [k, entry] of entries) {
+      out[k] = entry;
+    }
+    window.localStorage.setItem(EXIT_NAMES_STORAGE_KEY, JSON.stringify(out));
+  } catch {
+    // Ignore storage quota or private browsing errors
+  }
+}
+
+hydrateExitStreetNameCache();
 
 function shortenNycStreetName(raw: string): string {
   return raw
@@ -386,13 +496,15 @@ export async function fetchExitStreetNames(
 ): Promise<Record<string, string>> {
   const out: Record<string, string> = {};
   const missing: Array<{ id: string; cacheKey: string; lat: number; lon: number; fallback: string }> = [];
+  const now = Date.now();
 
   for (const pt of points) {
     const cacheKey = `${pt.lat.toFixed(5)},${pt.lon.toFixed(5)}`;
     const cached = exitStreetNameCache.get(cacheKey);
-    if (cached) {
-      out[pt.id] = cached;
+    if (cached && now - cached.t <= WALK_CACHE_TTL_MS) {
+      out[pt.id] = cached.v;
     } else {
+      if (cached) exitStreetNameCache.delete(cacheKey);
       missing.push({ ...pt, cacheKey });
     }
   }
@@ -423,6 +535,7 @@ export async function fetchExitStreetNames(
     const results = (await resp.json()) as ValhallaLocateResult[];
     if (!Array.isArray(results)) return out;
 
+    const resolvedAt = Date.now();
     for (let i = 0; i < missing.length && i < results.length; i++) {
       const item = missing[i];
       const edges = results[i]?.edges ?? [];
@@ -453,9 +566,10 @@ export async function fetchExitStreetNames(
         const oldest = exitStreetNameCache.keys().next().value;
         if (oldest !== undefined) exitStreetNameCache.delete(oldest);
       }
-      exitStreetNameCache.set(item.cacheKey, resolved);
+      exitStreetNameCache.set(item.cacheKey, { v: resolved, t: resolvedAt });
     }
 
+    persistExitStreetNameCache();
     return out;
   } catch {
     return out;

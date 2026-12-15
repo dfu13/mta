@@ -33,8 +33,6 @@
 
   --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
-
-  --bottom-nav-height: 64px;
 }
 
 *,
@@ -173,137 +171,7 @@ button {
   flex-wrap: nowrap;
 }
 
-.brand-pill {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  height: 46px;
-  padding: 0 14px 0 8px;
-  border-radius: var(--radius-pill);
-  background: var(--surface-primary);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
-  border: 1px solid var(--border-hairline);
-  box-shadow: var(--shadow-md);
-}
-
-.brand-mark {
-  width: 30px;
-  height: 30px;
-  border-radius: 50%;
-  background: var(--ink-primary);
-  color: #ffffff;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-weight: 800;
-  font-size: 14px;
-  letter-spacing: -0.04em;
-  flex-shrink: 0;
-}
-
-.brand-meta {
-  display: flex;
-  flex-direction: column;
-  line-height: 1.15;
-}
-
-.brand-title {
-  margin: 0;
-  font-size: 13.5px;
-  font-weight: 800;
-  letter-spacing: -0.025em;
-  color: var(--ink-primary);
-}
-
-.brand-subtitle {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  margin-top: 2px;
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--ink-muted);
-  font-variant-numeric: tabular-nums;
-}
-
-.live-dot {
-  width: 6.5px;
-  height: 6.5px;
-  border-radius: 50%;
-  background: var(--accent-live);
-  display: inline-block;
-  flex-shrink: 0;
-  box-shadow: 0 0 0 3px var(--accent-live-soft);
-}
-
-.live-dot.stale {
-  background: var(--accent-gold);
-  box-shadow: 0 0 0 3px var(--accent-gold-bg);
-}
-
-/* Desktop Segmented 2-Tab Switcher */
-.desktop-tab-bar {
-  display: inline-flex;
-  align-items: center;
-  padding: 4px;
-  height: 46px;
-  border-radius: var(--radius-pill);
-  background: var(--surface-primary);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
-  border: 1px solid var(--border-hairline);
-  box-shadow: var(--shadow-md);
-  gap: 4px;
-}
-
-.desktop-tab-btn {
-  height: 36px;
-  padding: 0 15px;
-  border-radius: var(--radius-pill);
-  border: none;
-  background: transparent;
-  font-size: 13px;
-  font-weight: 700;
-  color: var(--ink-secondary);
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  transition: all 0.16s ease;
-  white-space: nowrap;
-}
-
-.desktop-tab-btn:hover {
-  color: var(--ink-primary);
-  background: rgba(17, 19, 24, 0.04);
-}
-
-.desktop-tab-btn.active {
-  background: var(--ink-primary);
-  color: #ffffff;
-}
-
-.tab-badge {
-  min-width: 18px;
-  height: 18px;
-  padding: 0 5px;
-  border-radius: var(--radius-pill);
-  background: var(--accent-blue-soft);
-  color: var(--accent-blue);
-  font-size: 11px;
-  font-weight: 700;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-variant-numeric: tabular-nums;
-}
-
-.desktop-tab-btn.active .tab-badge {
-  background: rgba(255, 255, 255, 0.22);
-  color: #ffffff;
-}
-
-/* Map Quick Search + Line Filter Controls */
+/* Map Controls (Top-Right Refresh) */
 .map-controls-row {
   display: flex;
   align-items: center;
@@ -368,13 +236,6 @@ button {
   flex-direction: column;
   gap: 3px;
   padding-top: 2px;
-}
-
-.nav-hero-top-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
 }
 
 .map-search-input {
@@ -469,69 +330,6 @@ button {
   background: var(--surface-subtle);
 }
 
-.filter-toggle-btn {
-  height: 46px;
-  padding: 0 14px;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--border-hairline);
-  background: var(--surface-primary);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
-  box-shadow: var(--shadow-md);
-  font-size: 13px;
-  font-weight: 700;
-  color: var(--ink-primary);
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  white-space: nowrap;
-  transition: all 0.15s ease;
-}
-
-.filter-toggle-btn:hover {
-  background: var(--surface-solid);
-}
-
-.filter-toggle-btn.active {
-  background: var(--ink-primary);
-  color: #ffffff;
-  border-color: var(--ink-primary);
-}
-
-.filter-toggle-bullets {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-}
-
-.filter-toggle-extra {
-  font-size: 11px;
-  font-weight: 800;
-  font-family: var(--font-mono);
-  padding-left: 2px;
-}
-
-.line-filter-popover {
-  position: absolute;
-  top: calc(100% + 10px);
-  right: 0;
-  width: 344px;
-  max-width: calc(100vw - 28px);
-  padding: 14px;
-  border-radius: var(--radius-lg);
-  background: var(--surface-solid);
-  border: 1px solid var(--border-hairline);
-  box-shadow: var(--shadow-lg);
-  z-index: 40;
-  animation: slideUpFade 0.16s ease;
-}
-
-.line-filter-popover-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-
 /* ========================================================
    ICON BUTTONS & MAP FABS
    ======================================================== */
@@ -552,19 +350,6 @@ button {
   background: var(--surface-hover);
   color: var(--ink-primary);
   border-color: var(--border-strong);
-}
-
-.icon-btn.round {
-  width: 46px;
-  height: 46px;
-  border-radius: var(--radius-md);
-  background: var(--surface-primary);
-  backdrop-filter: blur(16px);
-  box-shadow: var(--shadow-md);
-}
-
-.icon-btn.spinning svg {
-  animation: spin 0.8s linear infinite;
 }
 
 @keyframes spin {
@@ -667,32 +452,14 @@ button {
   line-height: 1;
 }
 
-.line-filter-popover.fab-popover {
-  top: auto;
-  bottom: 0;
-  right: calc(100% + 10px);
-}
-
 .top-nav-left .map-fab.saved-fab {
   width: 46px;
   height: 46px;
   flex-shrink: 0;
 }
 
-.map-fab.saved-active {
-  background: var(--ink-primary);
-  color: #ffffff;
-  border-color: var(--ink-primary);
-}
-
-.map-fab.saved-active:hover {
-  background: var(--ink-primary);
-  color: #ffffff;
-  border-color: var(--ink-primary);
-}
-
 /* ========================================================
-   DESTINATIONS & FAVORITES WINDOW (Left Panel on Desktop, Full-Screen on Mobile)
+   FAVORITES WINDOW (Left Panel on Desktop, Full-Screen on Mobile)
    ======================================================== */
 .saved-window-panel {
   position: absolute;
@@ -710,27 +477,6 @@ button {
   display: flex;
   flex-direction: column;
   animation: slideInPanel 0.2s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.saved-window-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 12px 14px 12px 16px;
-  border-bottom: 1px solid var(--border-hairline);
-  background: var(--surface-solid);
-  flex-shrink: 0;
-}
-
-.saved-window-title {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  font-size: 14px;
-  font-weight: 800;
-  letter-spacing: -0.02em;
-  color: var(--ink-primary);
 }
 
 .saved-window-scroll {
@@ -752,30 +498,6 @@ button {
   display: flex;
   flex-direction: column;
   gap: 20px;
-}
-
-.stops-search-bar {
-  position: relative;
-  width: 100%;
-}
-
-.stops-search-input {
-  width: 100%;
-  height: 44px;
-  padding: 0 38px 0 40px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border-strong);
-  background: var(--surface-solid);
-  font-size: 14px;
-  font-weight: 500;
-  color: var(--ink-primary);
-  outline: none;
-  box-shadow: var(--shadow-sm);
-}
-
-.stops-search-input:focus {
-  border-color: var(--accent-blue);
-  box-shadow: 0 0 0 3px var(--accent-blue-soft);
 }
 
 .stops-grid {
@@ -813,39 +535,6 @@ button {
 
 .section-action:hover {
   background: var(--accent-blue-soft);
-}
-
-/* Line Filter Bullets */
-.line-filter-grid {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 7px;
-}
-
-.line-chip-bullet {
-  width: 30px;
-  height: 30px;
-  padding: 0;
-  border-radius: 50%;
-  border: 2px solid transparent;
-  background: transparent;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  transition: transform 0.14s ease, opacity 0.14s ease, box-shadow 0.14s ease;
-}
-
-.line-chip-bullet:hover {
-  transform: scale(1.1);
-}
-
-.line-chip-bullet.dimmed {
-  opacity: 0.34;
-}
-
-.line-chip-bullet.selected {
-  box-shadow: 0 0 0 2px #ffffff, 0 0 0 4px var(--ink-primary);
-  transform: scale(1.06);
 }
 
 /* Route Bullets */
@@ -1076,17 +765,8 @@ button {
 }
 
 /* ========================================================
-   STOP DEPARTURES VIEW OVERLAY (Slide-over Sheet / Full View)
+   LOCATION DETAILS & NAVIGATION DRAWER
    ======================================================== */
-.stop-drawer-backdrop {
-  position: fixed;
-  inset: 0;
-  background: rgba(17, 19, 24, 0.34);
-  backdrop-filter: blur(3px);
-  z-index: 41;
-  animation: fadeInBackdrop 0.16s ease;
-}
-
 @keyframes fadeInBackdrop {
   from {
     opacity: 0;
@@ -1114,12 +794,6 @@ button {
   animation: slideInPanel 0.2s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.stop-drawer-panel.over-stops {
-  left: 50%;
-  transform: translateX(-50%);
-  width: 460px;
-}
-
 @keyframes slideInPanel {
   from {
     opacity: 0;
@@ -1137,55 +811,6 @@ button {
   height: 100%;
   overflow: hidden;
   background: var(--surface-solid);
-}
-
-.stop-view-topbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 12px 16px;
-  border-bottom: 1px solid var(--border-hairline);
-  background: var(--surface-solid);
-  flex-shrink: 0;
-}
-
-.back-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 34px;
-  padding: 0 12px 0 8px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-hairline);
-  background: var(--surface-subtle);
-  font-size: 13px;
-  font-weight: 700;
-  color: var(--ink-primary);
-}
-
-.back-btn:hover {
-  background: var(--surface-hover);
-  border-color: var(--border-strong);
-}
-
-.view-map-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 34px;
-  padding: 0 11px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-hairline);
-  background: var(--surface-subtle);
-  font-size: 13px;
-  font-weight: 700;
-  color: var(--ink-primary);
-  transition: background 0.15s ease, border-color 0.15s ease;
-}
-
-.view-map-btn:hover {
-  background: var(--surface-hover);
-  border-color: var(--border-strong);
 }
 
 .header-actions {
@@ -1225,15 +850,6 @@ button {
   border-bottom: 1px solid var(--border-hairline);
   background: linear-gradient(180deg, #ffffff 0%, #faf9f6 100%);
   flex-shrink: 0;
-}
-
-.stop-view-title {
-  margin: 0;
-  font-size: 20px;
-  font-weight: 800;
-  letter-spacing: -0.03em;
-  line-height: 1.2;
-  color: var(--ink-primary);
 }
 
 .stop-view-subtitle {
@@ -1725,17 +1341,9 @@ button.arrival-row.clickable:hover .arrival-chevron {
 }
 
 /* ========================================================
-   MOBILE BOTTOM TAB BAR (Hidden on Desktop, Crisp on Android/iOS)
+   MOBILE RESPONSIVE LAYOUT
    ======================================================== */
-.mobile-bottom-nav {
-  display: none;
-}
-
 @media (max-width: 780px) {
-  .desktop-tab-bar {
-    display: none;
-  }
-
   .top-nav {
     top: max(10px, env(safe-area-inset-top));
     left: 10px;
@@ -1755,15 +1363,6 @@ button.arrival-row.clickable:hover .arrival-chevron {
   .top-nav-left .map-fab.saved-fab {
     width: 42px;
     height: 42px;
-  }
-
-  .brand-pill {
-    height: 42px;
-    padding: 0 12px 0 6px;
-  }
-
-  .brand-title {
-    font-size: 12.5px;
   }
 
   .map-search-wrap {
@@ -1801,24 +1400,6 @@ button.arrival-row.clickable:hover .arrival-chevron {
   .map-controls-row .map-fab {
     width: 42px;
     height: 42px;
-  }
-
-  .filter-toggle-btn {
-    height: 42px;
-    padding: 0 12px;
-    font-size: 12.5px;
-  }
-
-  .icon-btn.round {
-    width: 42px;
-    height: 42px;
-  }
-
-  .line-filter-popover {
-    top: calc(100% + 10px);
-    right: 0;
-    bottom: auto;
-    width: calc(100vw - 20px);
   }
 
   .map-fab-stack {
@@ -1861,8 +1442,7 @@ button.arrival-row.clickable:hover .arrival-chevron {
   }
 
   /* Draggable Split-Screen Bottom Sheet for Location Details & Navigation on Mobile */
-  .stop-drawer-panel,
-  .stop-drawer-panel.over-stops {
+  .stop-drawer-panel {
     top: calc(max(10px, env(safe-area-inset-top)) + 52px);
     left: 0;
     right: 0;
@@ -1939,67 +1519,6 @@ button.arrival-row.clickable:hover .arrival-chevron {
   .stops-grid {
     grid-template-columns: 1fr;
   }
-
-  /* Fixed Native-Style Bottom Tab Bar */
-  .mobile-bottom-nav {
-    position: fixed;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    z-index: 50;
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    height: calc(var(--bottom-nav-height) + env(safe-area-inset-bottom));
-    padding-bottom: env(safe-area-inset-bottom);
-    background: rgba(255, 255, 255, 0.96);
-    backdrop-filter: blur(18px);
-    -webkit-backdrop-filter: blur(18px);
-    border-top: 1px solid var(--border-hairline);
-    box-shadow: 0 -4px 20px rgba(17, 19, 24, 0.06);
-  }
-
-  .mobile-tab-btn {
-    border: none;
-    background: transparent;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 4px;
-    font-size: 11.5px;
-    font-weight: 700;
-    color: var(--ink-muted);
-    position: relative;
-    padding: 6px 4px;
-  }
-
-  .mobile-tab-btn.active {
-    color: var(--accent-blue);
-  }
-
-  .mobile-tab-icon-wrap {
-    position: relative;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-  }
-
-  .mobile-tab-count {
-    position: absolute;
-    top: -5px;
-    right: -13px;
-    min-width: 17px;
-    height: 17px;
-    padding: 0 4px;
-    border-radius: var(--radius-pill);
-    background: var(--accent-blue);
-    color: #ffffff;
-    font-size: 10px;
-    font-weight: 800;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-  }
 }
 
 /* ========================================================
@@ -2009,26 +1528,6 @@ button.arrival-row.clickable:hover .arrival-chevron {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-}
-
-.section-add-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 28px;
-  padding: 0 10px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-strong);
-  background: var(--surface-solid);
-  color: var(--ink-primary);
-  font-size: 12px;
-  font-weight: 700;
-  transition: background 0.14s ease, border-color 0.14s ease;
-}
-
-.section-add-btn:hover {
-  background: var(--surface-hover);
-  border-color: var(--ink-primary);
 }
 
 .station-card-name-row {
@@ -2050,12 +1549,6 @@ button.arrival-row.clickable:hover .arrival-chevron {
   font-weight: 700;
   letter-spacing: 0.01em;
   line-height: 1;
-}
-
-.icon-btn.is-dest {
-  color: var(--accent-blue);
-  background: var(--accent-blue-soft);
-  border-color: rgba(0, 98, 207, 0.24);
 }
 
 .stop-dest-chips {
@@ -2789,62 +2282,9 @@ button.dest-itin-row.clickable:hover .dest-itin-nav-chevron {
   line-height: 1.3;
 }
 
-.dest-station-picker {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.dest-picker-input-wrap {
-  position: relative;
-}
-
-.dest-picker-results {
-  max-height: 196px;
-  overflow-y: auto;
-  border: 1px solid var(--border-hairline);
-  border-radius: var(--radius-sm);
-  background: var(--surface-solid);
-}
-
-.dest-picker-row {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 8px 11px;
-  border: none;
-  border-bottom: 1px solid var(--border-hairline);
-  background: transparent;
-  text-align: left;
-}
-
-.dest-picker-row:last-child {
-  border-bottom: none;
-}
-
-.dest-picker-row:hover,
-.dest-picker-row.selected {
-  background: var(--surface-hover);
-}
-
-.dest-picker-name {
-  font-size: 13px;
-  font-weight: 700;
-  color: var(--ink-primary);
-}
-
 .dest-picker-borough {
   font-size: 11px;
   color: var(--ink-muted);
-}
-
-.dest-picker-empty {
-  padding: 14px;
-  font-size: 12.5px;
-  color: var(--ink-muted);
-  text-align: center;
 }
 
 .preset-chip-row {
@@ -3627,86 +3067,6 @@ button.dest-itin-row.clickable:hover .dest-itin-nav-chevron {
   line-height: 1.35;
 }
 
-/* Floating route preview bar shown over the mobile map when tapping "Map" in directions */
-.nav-map-bar {
-  position: absolute;
-  left: 10px;
-  right: 10px;
-  bottom: calc(env(safe-area-inset-bottom) + 14px);
-  z-index: 44;
-  border-radius: var(--radius-lg);
-  background: rgba(255, 255, 255, 0.96);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
-  border: 1px solid var(--border-hairline);
-  box-shadow: var(--shadow-lg);
-  padding: 10px 12px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  animation: slideUpFade 0.18s ease;
-}
-
-.nav-map-bar-info {
-  min-width: 0;
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.nav-map-bar-title {
-  font-size: 13.5px;
-  font-weight: 800;
-  color: var(--ink-primary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.nav-map-bar-meta {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 5px;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--ink-secondary);
-}
-
-.nav-map-bar-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
-}
-
-.nav-map-steps-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 34px;
-  padding: 0 12px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--ink-primary);
-  background: var(--ink-primary);
-  color: #ffffff;
-  font-size: 12.5px;
-  font-weight: 700;
-  white-space: nowrap;
-}
-
-.nav-map-steps-btn:hover {
-  opacity: 0.92;
-}
-
-@media (max-width: 780px) {
-  .map-fab-stack.above-nav-bar {
-    bottom: calc(env(safe-area-inset-bottom) + 96px);
-  }
-}
-
 /* ========================================================
    CAR BOARDING DIAGRAM & STREET EXIT GUIDANCE
    ======================================================== */
@@ -3929,22 +3289,6 @@ button.dest-itin-row.clickable:hover .dest-itin-nav-chevron {
   margin-bottom: 4px;
 }
 
-.favorite-pill-btn.is-dest-pill {
-  background: rgba(0, 98, 207, 0.1);
-  border-color: rgba(0, 98, 207, 0.35);
-  color: #0050ad;
-}
-
-.dest-pin-tip {
-  margin-top: 8px;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 11.5px;
-  font-weight: 600;
-  color: var(--ink-muted);
-}
-
 .dropped-pin-marker {
   position: relative;
   width: 30px;
@@ -4087,33 +3431,6 @@ button.dest-itin-row.clickable:hover .dest-itin-nav-chevron {
   color: var(--ink-secondary);
   white-space: nowrap;
   flex-shrink: 0;
-}
-
-.place-search-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
-  gap: 10px;
-}
-
-.place-result-card {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 12px 14px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border-hairline);
-  background: var(--surface-solid);
-  text-align: left;
-  box-shadow: var(--shadow-sm);
-  transition: border-color 0.15s ease, transform 0.14s ease, box-shadow 0.15s ease;
-}
-
-.place-result-card:hover {
-  border-color: var(--border-strong);
-  transform: translateY(-1px);
-  box-shadow: var(--shadow-md);
 }
 
 
