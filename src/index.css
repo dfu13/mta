@@ -3611,34 +3611,44 @@ button.dest-itin-row.clickable:hover .dest-itin-nav-chevron {
 }
 
 .saved-pin-marker {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 50%;
+  background: #4a505c;
+  border: 2px solid #ffffff;
+  box-shadow: 0 2px 8px rgba(17, 19, 24, 0.28);
+  color: #ffffff;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 3px 8px 3px 6px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.96);
-  border: 1.5px solid #0062cf;
-  box-shadow: 0 2px 8px rgba(17, 19, 24, 0.2);
-  color: #111318;
-  font-family: 'Plus Jakarta Sans', sans-serif;
-  font-size: 11px;
-  font-weight: 800;
+  justify-content: center;
   cursor: pointer;
-  white-space: nowrap;
   transition: transform 0.14s ease, box-shadow 0.14s ease;
 }
 
-.saved-pin-marker:hover {
-  transform: translateY(-1px);
-  box-shadow: 0 4px 12px rgba(0, 98, 207, 0.28);
+.saved-pin-marker.home {
+  background: #0062cf;
 }
 
-.saved-pin-marker-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: #0062cf;
-  flex-shrink: 0;
+.saved-pin-marker.work {
+  background: #111318;
+}
+
+.saved-pin-marker.gym {
+  background: #008a4b;
+}
+
+.saved-pin-marker.school {
+  background: #8e5c33;
+}
+
+.saved-pin-marker.pin {
+  background: #4a505c;
+}
+
+.saved-pin-marker:hover {
+  transform: scale(1.1);
+  box-shadow: 0 4px 12px rgba(17, 19, 24, 0.34);
 }
 
 /* ========================================================

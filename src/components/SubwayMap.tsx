@@ -1299,25 +1299,42 @@ export function SubwayMap({
     }
   }, [mapReady, droppedPin]);
 
-  // Render clickable map badges for saved non-station pinned destinations
+  // Render clickable icon-only map markers for saved non-station pinned destinations
   useEffect(() => {
     if (!mapReady || !mapRef.current) return;
     for (const m of savedPinMarkersRef.current) m.remove();
     savedPinMarkersRef.current = [];
+
+    const iconSvg = (icon: SavedDestination['icon']): string => {
+      switch (icon) {
+        case 'home':
+          return '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>';
+        case 'work':
+          return '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 20V4a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/><rect width="20" height="14" x="2" y="6" rx="2"/></svg>';
+        case 'gym':
+          return '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.4 14.4 9.6 9.6"/><path d="M18.657 21.485a2 2 0 1 1-2.829-2.828l-1.767 1.768a2 2 0 1 1-2.829-2.829l6.364-6.364a2 2 0 1 1 2.829 2.829l-1.768 1.767a2 2 0 1 1 2.828 2.829z"/><path d="m21.5 21.5-1.4-1.4"/><path d="M3.9 3.9 2.5 2.5"/><path d="M6.404 12.768a2 2 0 1 1-2.829-2.829l1.768-1.767a2 2 0 1 1-2.828-2.829l2.828-2.828a2 2 0 1 1 2.829 2.828l1.767-1.768a2 2 0 1 1 2.829 2.829z"/></svg>';
+        case 'school':
+          return '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.42 10.922a1 1 0 0 0-.019-1.838L12.83 5.18a2 2 0 0 0-1.66 0L2.6 9.08a1 1 0 0 0 0 1.832l8.57 3.908a2 2 0 0 0 1.66 0z"/><path d="M22 10v6"/><path d="M6 12.5V16a6 3 0 0 0 12 0v-3.5"/></svg>';
+        case 'pin':
+        default:
+          return '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 10c0 4.993-5.539 10.193-7.399 11.799a1 1 0 0 1-1.202 0C9.539 20.193 4 14.993 4 10a8 8 0 0 1 16 0"/><circle cx="12" cy="10" r="3"/></svg>';
+      }
+    };
 
     const list = savedPinDestinations ?? [];
     for (const dest of list) {
       if (!dest.pin) continue;
       const el = document.createElement('button');
       el.type = 'button';
-      el.className = 'saved-pin-marker';
+      el.className = `saved-pin-marker ${dest.icon}`;
       el.title = `${dest.label} (${dest.pin.label})`;
-      el.innerHTML = `<span class="saved-pin-marker-dot"></span><span>${escapeHtml(dest.label)}</span>`;
+      el.setAttribute('aria-label', `${dest.label}: ${dest.pin.label}`);
+      el.innerHTML = iconSvg(dest.icon);
       el.addEventListener('click', (ev) => {
         ev.stopPropagation();
         onSelectSavedPinRef.current?.(dest);
       });
-      const marker = new maplibregl.Marker({ element: el, anchor: 'bottom' })
+      const marker = new maplibregl.Marker({ element: el, anchor: 'center' })
         .setLngLat([dest.pin.lon, dest.pin.lat])
         .addTo(mapRef.current);
       savedPinMarkersRef.current.push(marker);
