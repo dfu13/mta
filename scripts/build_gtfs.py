@@ -1348,9 +1348,26 @@ def build_station_area_polygons(stations_list, st_by_id, segs_map, ent_by_parent
         if dx1 * dx1 + dy1 * dy1 > 1e-14:
             stop_angles[v].append(math.atan2(dy1, dx1))
 
-    # Keep every distinct Station as its own clickable OSM area footprint so
-    # long-walk free transfers (e.g. Times Sq <-> Port Authority) remain separately clickable.
-    station_components = [[st['id']] for st in stations_list]
+    # Group distinct stations linked by free inSystemTransfers (e.g. Times Sq <-> Port Authority)
+    # into a single connected OSM area polygon so selecting either highlights the entire complex.
+    comp_visited = set()
+    station_components = []
+    for st in stations_list:
+        sid = st['id']
+        if sid in comp_visited:
+            continue
+        comp = []
+        q = [sid]
+        comp_visited.add(sid)
+        while q:
+            cur = q.pop()
+            comp.append(cur)
+            for nb in st_by_id[cur].get('inSystemTransfers', []):
+                if nb in st_by_id and nb not in comp_visited:
+                    comp_visited.add(nb)
+                    q.append(nb)
+        comp.sort()
+        station_components.append(comp)
 
     # Map each parent stop to its component index and system ('PATH' or 'MTA')
     pid_to_comp = {}
