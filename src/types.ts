@@ -220,11 +220,20 @@ export interface DestinationSchedule {
   endTime: string;
 }
 
+export interface PinnedLocation {
+  lat: number;
+  lon: number;
+  label: string;
+}
+
 export interface SavedDestination {
   id: string;
   label: string;
   icon: DestinationIcon;
+  /** Empty string when this destination is a custom map pin rather than a subway station */
   stationId: string;
+  /** Present when this destination is a dropped pin on the map */
+  pin?: PinnedLocation;
   schedule: DestinationSchedule;
 }
 

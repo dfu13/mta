@@ -9,8 +9,8 @@ import {
   ChevronUp,
   Map as MapIcon,
   MapPin,
-  Navigation,
   RefreshCw,
+  Route,
   Star,
 } from 'lucide-react';
 import type { ArrivalItem, LiveTrain, SavedDestination, Station, WalkEstimate } from '../types';
@@ -297,7 +297,7 @@ export function StopView({
                 : 'Save as destination'
             }
           >
-            <Navigation size={15} />
+            <MapPin size={15} />
           </button>
 
           <button
@@ -423,7 +423,7 @@ export function StopView({
               aria-expanded={directionsExpanded}
             >
               <span className="direction-title">
-                <Navigation size={13} />
+                <Route size={13} />
                 <span>How to get here</span>
               </span>
               <span className="get-here-toggle-right">

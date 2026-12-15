@@ -1,5 +1,5 @@
-import { ArrowRight, Navigation, Pencil } from 'lucide-react';
-import type { SavedDestination, Station } from '../types';
+import { ArrowRight, Footprints, Pencil } from 'lucide-react';
+import type { PinnedLocation, SavedDestination, Station } from '../types';
 import {
   NEARBY_WALK_MAX_MINUTES,
   type DestinationOption,
@@ -15,6 +15,7 @@ interface DestinationCardProps {
   route: DestinationRouteResult | null;
   nowMs: number;
   onSelectStation: (stationId: string) => void;
+  onSelectPin?: (pin: PinnedLocation) => void;
   onSelectRouteOption: (option: DestinationOption, destStation: Station, label: string) => void;
   onEdit: (destination: SavedDestination) => void;
 }
@@ -25,6 +26,7 @@ export function DestinationCard({
   route,
   nowMs,
   onSelectStation,
+  onSelectPin,
   onSelectRouteOption,
   onEdit,
 }: DestinationCardProps) {
@@ -33,6 +35,15 @@ export function DestinationCard({
   const hasMultipleOrigins = distinctOriginIds.size > 1;
   const singleOrigin =
     !hasMultipleOrigins && upcomingOptions.length > 0 ? upcomingOptions[0] : null;
+  const isPinned = Boolean(destination.pin);
+
+  const handleOpenDestination = () => {
+    if (destination.pin && onSelectPin) {
+      onSelectPin(destination.pin);
+    } else {
+      onSelectStation(destStation.id);
+    }
+  };
 
   return (
     <article className="dest-card" aria-label={`Trains to ${destination.label}`}>
@@ -48,8 +59,8 @@ export function DestinationCard({
               <button
                 type="button"
                 className="dest-station-link"
-                onClick={() => onSelectStation(destStation.id)}
-                title={`Open ${destStation.name} departures`}
+                onClick={handleOpenDestination}
+                title={isPinned ? `Open ${destStation.name} destination` : `Open ${destStation.name} departures`}
               >
                 {destStation.name}
               </button>
@@ -58,7 +69,7 @@ export function DestinationCard({
             {route && route.kind === 'routes' && hasMultipleOrigins ? (
               <div className="dest-origin-line">
                 <span className="dest-origin-from">
-                  <Navigation size={11} aria-hidden="true" />
+                  <Footprints size={11} aria-hidden="true" />
                   <span>
                     From {distinctOriginIds.size} stations within {NEARBY_WALK_MAX_MINUTES}m walk
                   </span>
@@ -67,7 +78,7 @@ export function DestinationCard({
             ) : route && route.kind === 'routes' && singleOrigin ? (
               <div className="dest-origin-line">
                 <span className="dest-origin-from">
-                  <Navigation size={11} aria-hidden="true" />
+                  <Footprints size={11} aria-hidden="true" />
                   <span>From</span>
                   <button
                     type="button"
@@ -87,7 +98,7 @@ export function DestinationCard({
             ) : route && (route.kind === 'no_trains' || route.kind === 'walk_transfer') ? (
               <div className="dest-origin-line">
                 <span className="dest-origin-from">
-                  <Navigation size={11} aria-hidden="true" />
+                  <Footprints size={11} aria-hidden="true" />
                   <span>From</span>
                   <button
                     type="button"
@@ -103,7 +114,7 @@ export function DestinationCard({
               </div>
             ) : (
               <div className="dest-origin-line">
-                <span>{destStation.borough}</span>
+                <span>{isPinned ? 'Pinned location' : destStation.borough}</span>
               </div>
             )}
           </div>

@@ -3,6 +3,7 @@ import type {
   DestinationSchedule,
   LiveTripSchedule,
   ParentStop,
+  PinnedLocation,
   SavedDestination,
   Station,
   TripTiming,
@@ -85,10 +86,28 @@ export function loadDestinations(): SavedDestination[] {
       if (!item || typeof item !== 'object') continue;
       const id = typeof item.id === 'string' && item.id ? item.id : null;
       const label = typeof item.label === 'string' ? item.label.trim() : '';
-      const stationId = typeof item.stationId === 'string' && item.stationId ? item.stationId : null;
+      const stationId = typeof item.stationId === 'string' ? item.stationId.trim() : '';
+      let pin: PinnedLocation | undefined;
+      if (
+        item.pin &&
+        typeof item.pin === 'object' &&
+        typeof item.pin.lat === 'number' &&
+        Number.isFinite(item.pin.lat) &&
+        typeof item.pin.lon === 'number' &&
+        Number.isFinite(item.pin.lon)
+      ) {
+        pin = {
+          lat: item.pin.lat,
+          lon: item.pin.lon,
+          label:
+            typeof item.pin.label === 'string' && item.pin.label.trim()
+              ? item.pin.label.trim().slice(0, 64)
+              : `${item.pin.lat.toFixed(4)}, ${item.pin.lon.toFixed(4)}`,
+        };
+      }
       const icon: DestinationIcon = VALID_ICONS.has(item.icon) ? item.icon : 'pin';
       const sched = item.schedule;
-      if (!id || !label || !stationId || !sched || typeof sched !== 'object') continue;
+      if (!id || !label || (!stationId && !pin) || !sched || typeof sched !== 'object') continue;
       const days: number[] = Array.isArray(sched.days)
         ? Array.from(
             new Set<number>(
@@ -112,7 +131,8 @@ export function loadDestinations(): SavedDestination[] {
         id,
         label: label.slice(0, 32),
         icon,
-        stationId,
+        stationId: pin ? '' : stationId,
+        ...(pin ? { pin } : {}),
         schedule: { days, allDay, startTime, endTime },
       });
     }
@@ -1321,6 +1341,213 @@ export function computeRouteToStation(
   };
 }
 
+export function isPinStationId(id: string | null | undefined): boolean {
+  return Boolean(id && id.startsWith('PIN:'));
+}
+
+export function makePinVirtualStation(pin: PinnedLocation, id?: string): Station {
+  return {
+    id: id ?? `PIN:${pin.lat.toFixed(5)},${pin.lon.toFixed(5)}`,
+    name: pin.label || 'Pinned Location',
+    borough: 'Pinned Location',
+    lat: pin.lat,
+    lon: pin.lon,
+    routes: [],
+    stopIds: [],
+    platforms: [{ lat: pin.lat, lon: pin.lon }],
+    transfers: [],
+    northLabel: '',
+    southLabel: '',
+  };
+}
+
+function estimateWalkToPoint(fromLat: number, fromLon: number, toLat: number, toLon: number) {
+  const straightMiles = haversineMiles(fromLat, fromLon, toLat, toLon);
+  // NYC street grid Manhattan-factor (~1.28x) at ~20 min/mile (3 mph)
+  const streetMiles = straightMiles * 1.28;
+  const durationSec = Math.max(45, Math.round(streetMiles * 1200));
+  return { distanceMiles: streetMiles, durationSec };
+}
+
+function estimateStationToPinWalk(station: Station, pin: PinnedLocation) {
+  let bestStraight = haversineMiles(station.lat, station.lon, pin.lat, pin.lon);
+  for (const p of station.platforms) {
+    const d = haversineMiles(p.lat, p.lon, pin.lat, pin.lon);
+    if (d < bestStraight) bestStraight = d;
+  }
+  const streetMiles = bestStraight * 1.28;
+  const durationSec = Math.max(45, Math.round(streetMiles * 1200));
+  return { distanceMiles: streetMiles, durationSec };
+}
+
+/**
+ * Compute live transit routes (walk -> train(s) -> walk) to an arbitrary dropped map pin.
+ */
+export function computeRouteToPoint(
+  pin: PinnedLocation,
+  sortedStations: Station[],
+  walkByStation: Map<string, WalkEstimate>,
+  index: LiveTripIndex,
+  stationById: Map<string, Station>,
+  nowSec: number,
+  userLocation?: { lat: number; lon: number } | null,
+  transferWalkSec?: Record<string, number>,
+  stopsById?: Record<string, ParentStop>
+): DestinationRouteResult {
+  if (sortedStations.length === 0) {
+    return { kind: 'missing_station' };
+  }
+
+  const destStation = makePinVirtualStation(pin);
+  const closest = sortedStations[0];
+  const closestWalk = walkByStation.get(closest.id) ?? {
+    distanceMiles: 0,
+    durationSec: 60,
+    routed: false,
+  };
+
+  const directWalk = userLocation
+    ? estimateWalkToPoint(userLocation.lat, userLocation.lon, pin.lat, pin.lon)
+    : null;
+  const destWalkSec = directWalk?.durationSec ?? Number.POSITIVE_INFINITY;
+
+  // Already right at the pinned spot (<= ~2 min walk / 0.08 mi straight)
+  if (userLocation && haversineMiles(userLocation.lat, userLocation.lon, pin.lat, pin.lon) <= 0.08) {
+    return { kind: 'at_destination', closestStation: closest };
+  }
+
+  // Gather origin stations within a 10-minute walk that aren't farther than walking straight to the pin
+  const nearbyCandidates: Array<{ station: Station; walk: WalkEstimate }> = [];
+  for (const cand of sortedStations) {
+    const w = walkByStation.get(cand.id);
+    if (!w) continue;
+    if (w.durationSec > NEARBY_WALK_MAX_SEC) break;
+    if (w.durationSec >= destWalkSec) continue;
+    nearbyCandidates.push({ station: cand, walk: w });
+  }
+
+  // Gather closest alighting stations near the dropped pin (up to ~15 min walk; always keep closest 3)
+  const PIN_ALIGHT_MAX_SEC = 15 * 60;
+  const allAlightScored = sortedStations
+    .map((station) => {
+      const est = estimateStationToPinWalk(station, pin);
+      return { station, walkSec: est.durationSec, distanceMiles: est.distanceMiles };
+    })
+    .sort((a, b) => a.walkSec - b.walkSec);
+
+  const topAlightCandidates = allAlightScored
+    .filter((c, i) => i < 3 || c.walkSec <= PIN_ALIGHT_MAX_SEC)
+    .filter((c) => c.walkSec < destWalkSec - 30)
+    .slice(0, 6);
+
+  // If the pin is a quick walk away (<= 8 min) and no station can beat walking, suggest walking directly
+  if (directWalk && directWalk.durationSec <= 8 * 60 && topAlightCandidates.length === 0) {
+    return {
+      kind: 'walk_transfer',
+      originStation: closest,
+      originDistanceMiles: closestWalk.distanceMiles,
+      originWalkSec: closestWalk.durationSec,
+      destStation,
+      walkMinutes: Math.max(1, Math.round(directWalk.durationSec / 60)),
+    };
+  }
+
+  const rawOptions: DestinationOption[] = [];
+  const shadowDirects: DestinationOption[] = [];
+
+  for (let dIdx = 0; dIdx < topAlightCandidates.length; dIdx++) {
+    const alight = topAlightCandidates[dIdx];
+    const allowOneTransfer = dIdx < 4;
+    const alightReach = allowOneTransfer
+      ? buildDestReachMap(alight.station.id, index, nowSec)
+      : undefined;
+
+    for (const { station, walk } of nearbyCandidates) {
+      if (station.id === alight.station.id) continue;
+      // Don't suggest transit when combined walking at both ends is nearly as long as walking straight there
+      if (walk.durationSec + alight.walkSec >= destWalkSec - 45) continue;
+
+      const minDep = minDepartForWalk(walk.durationSec, nowSec);
+      const itins = allowOneTransfer
+        ? findItineraries(station.id, alight.station.id, index, stationById, nowSec, 5, {
+            minDepartSec: minDep,
+            destReach: alightReach,
+            allowTwoTransfer: false,
+            transferWalkSec,
+            stopsById,
+          }).filter((it) => !isBacktrackTransfer(it, walk.durationSec, walkByStation))
+        : findDirectItineraries(station.id, alight.station.id, index, stationById, minDep).slice(0, 4);
+
+      if (itins.length > 0) {
+        rawOptions.push(
+          ...makeStationOptions(station, walk, itins, {
+            alightStation: alight.station,
+            walkSec: alight.walkSec,
+            distanceMiles: alight.distanceMiles,
+          })
+        );
+      }
+    }
+  }
+
+  // Fallback: 2-transfer search on closest origin x closest 2 alighting stations
+  if (rawOptions.length === 0 && nearbyCandidates.length > 0 && topAlightCandidates.length > 0) {
+    for (const alight of topAlightCandidates.slice(0, 2)) {
+      const alightReach = buildDestReachMap(alight.station.id, index, nowSec);
+      for (const { station, walk } of nearbyCandidates.slice(0, 4)) {
+        if (station.id === alight.station.id) continue;
+        if (walk.durationSec + alight.walkSec >= destWalkSec - 45) continue;
+        const itins = findItineraries(station.id, alight.station.id, index, stationById, nowSec, 4, {
+          minDepartSec: minDepartForWalk(walk.durationSec, nowSec),
+          destReach: alightReach,
+          allowTwoTransfer: true,
+          transferWalkSec,
+          stopsById,
+        }).filter((it) => !isBacktrackTransfer(it, walk.durationSec, walkByStation));
+        if (itins.length > 0) {
+          rawOptions.push(
+            ...makeStationOptions(station, walk, itins, {
+              alightStation: alight.station,
+              walkSec: alight.walkSec,
+              distanceMiles: alight.distanceMiles,
+            })
+          );
+        }
+      }
+    }
+  }
+
+  if (rawOptions.length > 0) {
+    return {
+      kind: 'routes',
+      closestStation: closest,
+      closestDistanceMiles: closestWalk.distanceMiles,
+      isFallbackOrigin: false,
+      destStation,
+      options: mergeAndRankOptions(rawOptions, MAX_MULTI_ORIGIN_OPTIONS, shadowDirects),
+    };
+  }
+
+  if (directWalk && directWalk.durationSec <= 18 * 60) {
+    return {
+      kind: 'walk_transfer',
+      originStation: closest,
+      originDistanceMiles: closestWalk.distanceMiles,
+      originWalkSec: closestWalk.durationSec,
+      destStation,
+      walkMinutes: Math.max(1, Math.round(directWalk.durationSec / 60)),
+    };
+  }
+
+  return {
+    kind: 'no_trains',
+    originStation: closest,
+    originDistanceMiles: closestWalk.distanceMiles,
+    originWalkSec: closestWalk.durationSec,
+    destStation,
+  };
+}
+
 export function computeDestinationRoute(
   dest: SavedDestination,
   sortedStations: Station[],
@@ -1329,8 +1556,22 @@ export function computeDestinationRoute(
   stationById: Map<string, Station>,
   nowSec: number,
   transferWalkSec?: Record<string, number>,
-  stopsById?: Record<string, ParentStop>
+  stopsById?: Record<string, ParentStop>,
+  userLocation?: { lat: number; lon: number } | null
 ): DestinationRouteResult {
+  if (dest.pin) {
+    return computeRouteToPoint(
+      dest.pin,
+      sortedStations,
+      walkByStation,
+      index,
+      stationById,
+      nowSec,
+      userLocation,
+      transferWalkSec,
+      stopsById
+    );
+  }
   return computeRouteToStation(
     dest.stationId,
     sortedStations,

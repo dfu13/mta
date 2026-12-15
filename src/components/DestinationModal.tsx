@@ -1,6 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Clock, Search, Trash2, X } from 'lucide-react';
-import type { DestinationIcon, DestinationSchedule, SavedDestination, Station } from '../types';
+import { Clock, MapPin, Search, Trash2, X } from 'lucide-react';
+import type {
+  DestinationIcon,
+  DestinationSchedule,
+  PinnedLocation,
+  SavedDestination,
+  Station,
+} from '../types';
 import {
   createDestinationId,
   formatScheduleSummary,
@@ -28,6 +34,7 @@ interface DestinationModalProps {
   distanceByStation: Map<string, number>;
   editing: SavedDestination | null;
   initialStationId?: string | null;
+  initialPin?: PinnedLocation | null;
   onSave: (destination: SavedDestination) => void;
   onDelete?: (id: string) => void;
   onClose: () => void;
@@ -39,15 +46,19 @@ export function DestinationModal({
   distanceByStation,
   editing,
   initialStationId,
+  initialPin,
   onSave,
   onDelete,
   onClose,
 }: DestinationModalProps) {
+  const [pinLocation, setPinLocation] = useState<PinnedLocation | null>(
+    editing?.pin ?? initialPin ?? null
+  );
   const [stationId, setStationId] = useState<string>(
-    editing?.stationId ?? initialStationId ?? ''
+    editing?.pin || initialPin ? '' : editing?.stationId ?? initialStationId ?? ''
   );
   const [pickingStation, setPickingStation] = useState<boolean>(
-    !(editing?.stationId || initialStationId)
+    !(editing?.pin || initialPin || editing?.stationId || initialStationId)
   );
   const [stationQuery, setStationQuery] = useState('');
 
@@ -115,23 +126,36 @@ export function DestinationModal({
     }
   };
 
-  const canSave =
-    Boolean(selectedStation) && label.trim().length > 0 && schedule.days.length > 0;
+  const hasTarget = Boolean(pinLocation || selectedStation);
+  const canSave = hasTarget && label.trim().length > 0 && schedule.days.length > 0;
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canSave || !selectedStation) return;
+    if (!canSave) return;
+    const schedPayload = {
+      days: WEEKDAY_ORDER.filter((d) => schedule.days.includes(d)),
+      allDay: schedule.allDay,
+      startTime: schedule.startTime || '09:00',
+      endTime: schedule.endTime || '17:00',
+    };
+    if (pinLocation) {
+      onSave({
+        id: editing?.id ?? createDestinationId(),
+        label: label.trim().slice(0, 32),
+        icon,
+        stationId: '',
+        pin: pinLocation,
+        schedule: schedPayload,
+      });
+      return;
+    }
+    if (!selectedStation) return;
     onSave({
       id: editing?.id ?? createDestinationId(),
       label: label.trim().slice(0, 32),
       icon,
       stationId: selectedStation.id,
-      schedule: {
-        days: WEEKDAY_ORDER.filter((d) => schedule.days.includes(d)),
-        allDay: schedule.allDay,
-        startTime: schedule.startTime || '09:00',
-        endTime: schedule.endTime || '17:00',
-      },
+      schedule: schedPayload,
     });
   };
 
@@ -162,13 +186,35 @@ export function DestinationModal({
 
         <form className="modal-form" onSubmit={handleSubmit}>
           <div className="modal-body">
-          {/* 1. Station Selection */}
+          {/* 1. Target Selection (Pinned location OR Subway station) */}
           <div className="form-field">
             <label className="form-label" htmlFor="dest-station-search">
-              Destination station
+              {pinLocation && !pickingStation ? 'Pinned destination' : 'Destination station'}
             </label>
 
-            {selectedStation && !pickingStation ? (
+            {pinLocation && !pickingStation ? (
+              <div className="dest-picked-station">
+                <div className="dest-picked-info">
+                  <div className="dest-picked-name" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <MapPin size={14} style={{ color: '#0062cf', flexShrink: 0 }} />
+                    <span>{pinLocation.label}</span>
+                  </div>
+                  <div className="dest-picker-borough" style={{ marginTop: 3 }}>
+                    Pinned map spot &middot; {pinLocation.lat.toFixed(4)}, {pinLocation.lon.toFixed(4)}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="section-action"
+                  onClick={() => {
+                    setPickingStation(true);
+                    setStationQuery('');
+                  }}
+                >
+                  Use station
+                </button>
+              </div>
+            ) : selectedStation && !pickingStation ? (
               <div className="dest-picked-station">
                 <div className="dest-picked-info">
                   <div className="dest-picked-name">{selectedStation.name}</div>
@@ -201,14 +247,14 @@ export function DestinationModal({
                     value={stationQuery}
                     onChange={(e) => setStationQuery(e.target.value)}
                     autoComplete="off"
-                    autoFocus={!selectedStation}
+                    autoFocus={!selectedStation && !pinLocation}
                   />
-                  {selectedStation && (
+                  {(selectedStation || pinLocation) && (
                     <button
                       type="button"
                       className="search-clear"
                       onClick={() => setPickingStation(false)}
-                      aria-label="Keep current station"
+                      aria-label="Keep current target"
                     >
                       <X size={14} />
                     </button>
@@ -226,6 +272,7 @@ export function DestinationModal({
                         aria-selected={st.id === stationId}
                         className={`dest-picker-row ${st.id === stationId ? 'selected' : ''}`}
                         onClick={() => {
+                          setPinLocation(null);
                           setStationId(st.id);
                           setPickingStation(false);
                           setStationQuery('');
@@ -243,6 +290,10 @@ export function DestinationModal({
                       </button>
                     ))
                   )}
+                </div>
+                <div className="dest-pin-tip">
+                  <MapPin size={12} />
+                  <span>Tip: Press &amp; hold anywhere on the map to pin a custom destination.</span>
                 </div>
               </div>
             )}

@@ -5,7 +5,7 @@ import {
   List,
   LocateFixed,
   Map as MapIcon,
-  Navigation,
+  MapPin,
   Pencil,
   Plus,
   RefreshCw,
@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import type {
   LiveTrain,
+  PinnedLocation,
   SavedDestination,
   Station,
   StaticSubwayData,
@@ -28,6 +29,7 @@ import {
 import {
   closestPlatformToPoint,
   estimateFallbackWalk,
+  fetchExitStreetNames,
   fetchPedestrianWalkMatrix,
   fetchPedestrianWalkPath,
   getCachedWalksForOrigin,
@@ -38,6 +40,7 @@ import {
 } from './services/walkingClient';
 import { SubwayMap, type UserLocation } from './components/SubwayMap';
 import { StopView } from './components/StopView';
+import { PinDestinationView } from './components/PinDestinationView';
 import { StationCard } from './components/StationCard';
 import { DestinationCard } from './components/DestinationCard';
 import { DestinationModal } from './components/DestinationModal';
@@ -48,17 +51,21 @@ import { TrainInspector } from './components/TrainInspector';
 import {
   buildTripIndex,
   computeDestinationRoute,
+  computeRouteToPoint,
   computeRouteToStation,
   formatNextActiveLabel,
   formatScheduleSummary,
   isDestinationActive,
+  isPinStationId,
   loadDestinations,
+  makePinVirtualStation,
   saveDestinations,
   type DestinationOption,
 } from './utils/destinations';
 import {
   FILTER_ROUTES,
   formatClockTime,
+  haversineMiles,
   interpolateTrainPose,
   isWithinNycMetro,
   routeMatchesFilter,
@@ -107,6 +114,7 @@ export function App() {
     restoreSpaRedirectAndReadStation()
   );
   const [selectedTrainId, setSelectedTrainId] = useState<string | null>(null);
+  const [droppedPin, setDroppedPin] = useState<PinnedLocation | null>(null);
   const [activeNavigation, setActiveNavigation] = useState<{
     option: DestinationOption;
     destStation: Station;
@@ -148,6 +156,7 @@ export function App() {
   const [destModalState, setDestModalState] = useState<{
     editing: SavedDestination | null;
     initialStationId?: string | null;
+    initialPin?: PinnedLocation | null;
   } | null>(null);
   const [userLocation, setUserLocation] = useState<UserLocation | null>(null);
   const [geoState, setGeoState] = useState<'idle' | 'locating' | 'granted' | 'denied' | 'outside'>('idle');
@@ -186,6 +195,7 @@ export function App() {
     setDestinations((prev) => {
       let changed = false;
       const migrated = prev.map((d) => {
+        if (d.pin || !d.stationId) return d;
         const resolved = resolveStationId(d.stationId);
         if (resolved !== d.stationId) {
           changed = true;
@@ -332,10 +342,25 @@ export function App() {
 
   const handleSelectStation = useCallback(
     (rawId: string) => {
+      // If user clicked the virtual destination link for a pinned location inside Navigation View, reopen that pin
+      if (isPinStationId(rawId)) {
+        if (activeNavigation?.destStation && activeNavigation.destStation.id === rawId) {
+          setDroppedPin({
+            lat: activeNavigation.destStation.lat,
+            lon: activeNavigation.destStation.lon,
+            label: activeNavigation.destStation.name,
+          });
+          setActiveNavigation(null);
+          setNavMapPreview(false);
+          setSelectedStationId(null);
+        }
+        return;
+      }
       const stationId = resolveStationId(rawId);
       const st = stationById.get(stationId);
       setActiveNavigation(null);
       setNavMapPreview(false);
+      setDroppedPin(null);
       setSelectedStationId(stationId);
       setSelectedTrainId(null);
       setLineFilterOpen(false);
@@ -348,13 +373,88 @@ export function App() {
         setFlyRequest({ lat: st.lat, lon: st.lon, zoom: 14.8, nonce: Date.now() });
       }
     },
-    [resolveStationId, stationById]
+    [resolveStationId, stationById, activeNavigation]
   );
+
+  const handleDropPin = useCallback((coords: { lat: number; lon: number }) => {
+    const lat = Number(coords.lat.toFixed(6));
+    const lon = Number(coords.lon.toFixed(6));
+    const fallbackLabel = `${lat.toFixed(4)}, ${lon.toFixed(4)}`;
+    const initialPin: PinnedLocation = { lat, lon, label: fallbackLabel };
+
+    setActiveNavigation(null);
+    setNavMapPreview(false);
+    setSelectedStationId(null);
+    setSelectedTrainId(null);
+    setLineFilterOpen(false);
+    setMapSearchQuery('');
+    setDroppedPin(initialPin);
+    if (window.location.pathname !== '/') {
+      window.history.pushState({}, '', '/');
+    }
+    setFlyRequest({ lat, lon, zoom: 15.0, nonce: Date.now() });
+
+    // Resolve real NYC street intersection name via Valhalla /locate
+    void fetchExitStreetNames([{ id: 'pin', lat, lon, fallback: fallbackLabel }]).then(
+      (resolved) => {
+        const streetName = resolved.pin;
+        if (!streetName || streetName === fallbackLabel) return;
+        setDroppedPin((cur) =>
+          cur && cur.lat === lat && cur.lon === lon ? { ...cur, label: streetName } : cur
+        );
+      }
+    );
+  }, []);
+
+  const handleSelectPin = useCallback((pin: PinnedLocation) => {
+    setActiveNavigation(null);
+    setNavMapPreview(false);
+    setSelectedStationId(null);
+    setSelectedTrainId(null);
+    setLineFilterOpen(false);
+    setDroppedPin(pin);
+    if (window.location.pathname !== '/') {
+      window.history.pushState({}, '', '/');
+    }
+    setFlyRequest({ lat: pin.lat, lon: pin.lon, zoom: 15.0, nonce: Date.now() });
+  }, []);
+
+  const handleSelectSavedPin = useCallback(
+    (dest: SavedDestination) => {
+      if (!dest.pin) return;
+      handleSelectPin(dest.pin);
+    },
+    [handleSelectPin]
+  );
+
+  const handleBackFromPin = useCallback(() => {
+    setActiveNavigation(null);
+    setNavMapPreview(false);
+    setDroppedPin(null);
+  }, []);
+
+  const handleViewPinOnMap = useCallback(() => {
+    if (!droppedPin) return;
+    setActiveView('map');
+    setLineFilterOpen(false);
+    if (isMobileViewport) {
+      setNavMapPreview(false);
+      setActiveNavigation(null);
+      setDroppedPin(null);
+    }
+    setFlyRequest({
+      lat: droppedPin.lat,
+      lon: droppedPin.lon,
+      zoom: 15.2,
+      nonce: Date.now(),
+    });
+  }, [droppedPin, isMobileViewport]);
 
   const handleBackFromStop = useCallback(() => {
     setActiveNavigation(null);
     setNavMapPreview(false);
     setSelectedStationId(null);
+    setDroppedPin(null);
     if (window.location.pathname !== '/') {
       window.history.pushState({}, '', '/');
     }
@@ -379,6 +479,7 @@ export function App() {
     setNavMapPreview(false);
     setActiveNavigation(null);
     setSelectedStationId(null);
+    setDroppedPin(null);
     if (window.location.pathname !== '/') {
       window.history.pushState({}, '', '/');
     }
@@ -400,6 +501,7 @@ export function App() {
     setActiveNavigation(null);
     setSelectedStationId(null);
     setSelectedTrainId(null);
+    setDroppedPin(null);
     if (window.location.pathname !== '/') {
       window.history.pushState({}, '', '/');
     }
@@ -442,7 +544,19 @@ export function App() {
   );
 
   const handleOpenAddDestination = useCallback((initialStationId?: string | null) => {
-    setDestModalState({ editing: null, initialStationId: initialStationId ?? null });
+    setDestModalState({
+      editing: null,
+      initialStationId: initialStationId ?? null,
+      initialPin: null,
+    });
+  }, []);
+
+  const handleOpenSavePinDestination = useCallback((pin: PinnedLocation) => {
+    setDestModalState({
+      editing: null,
+      initialStationId: null,
+      initialPin: pin,
+    });
   }, []);
 
   const handleOpenEditDestination = useCallback((destination: SavedDestination) => {
@@ -499,6 +613,7 @@ export function App() {
       setActiveNavigation(null);
       setNavMapPreview(false);
       setSelectedStationId(null);
+      setDroppedPin(null);
       setLineFilterOpen(false);
       if (window.location.pathname !== '/') {
         window.history.pushState({}, '', '/');
@@ -515,6 +630,7 @@ export function App() {
       setActiveNavigation(null);
       setNavMapPreview(false);
       setSelectedStationId(null);
+      setDroppedPin(null);
       setLineFilterOpen(false);
       if (activeLineFilter.length > 0 && !routeMatchesFilter(train.routeId, activeLineFilter)) {
         setActiveLineFilter([]);
@@ -728,12 +844,27 @@ export function App() {
   const destinationsByStation = useMemo(() => {
     const map = new Map<string, SavedDestination[]>();
     for (const d of destinations) {
+      if (!d.stationId) continue;
       const list = map.get(d.stationId);
       if (list) list.push(d);
       else map.set(d.stationId, [d]);
     }
     return map;
   }, [destinations]);
+
+  const savedPinDestinations = useMemo(
+    () => destinations.filter((d) => Boolean(d.pin)),
+    [destinations]
+  );
+
+  const savedDestinationsForPin = useMemo(() => {
+    if (!droppedPin) return [];
+    return savedPinDestinations.filter(
+      (d) =>
+        d.pin &&
+        haversineMiles(d.pin.lat, d.pin.lon, droppedPin.lat, droppedPin.lon) <= 0.03
+    );
+  }, [droppedPin, savedPinDestinations]);
 
   const tripIndex = useMemo(
     () => (liveData ? buildTripIndex(liveData.trips) : null),
@@ -750,9 +881,17 @@ export function App() {
 
     return destinations
       .map((dest) => {
-        const station = stationById.get(dest.stationId) ?? null;
+        const station = dest.pin
+          ? makePinVirtualStation(dest.pin)
+          : stationById.get(dest.stationId) ?? null;
         const isActive = isDestinationActive(dest.schedule, evalMs);
-        const isAtDestination = Boolean(closestId && closestId === dest.stationId);
+        const isAtDestination = dest.pin
+          ? Boolean(
+              userLocation &&
+                haversineMiles(userLocation.lat, userLocation.lon, dest.pin.lat, dest.pin.lon) <=
+                  0.08
+            )
+          : Boolean(closestId && closestId === dest.stationId);
         const route =
           isActive && !isAtDestination && hasNycLocation && tripIndex && station
             ? computeDestinationRoute(
@@ -763,7 +902,8 @@ export function App() {
                 stationById,
                 nowSec,
                 staticData?.transferWalkSec,
-                staticData?.stops
+                staticData?.stops,
+                userLocation
               )
             : null;
         const nextActiveLabel = isActive ? null : formatNextActiveLabel(dest.schedule, evalMs);
@@ -776,6 +916,7 @@ export function App() {
     walkByStation,
     tripIndex,
     hasNycLocation,
+    userLocation,
     staticData?.transferWalkSec,
     staticData?.stops,
     minuteBucket,
@@ -794,7 +935,7 @@ export function App() {
   const selectedStationRoute = useMemo(() => {
     if (!selectedStation || !hasNycLocation || !tripIndex) return null;
     const existing = destinationStates.find(
-      (s) => s.dest.stationId === selectedStation.id && s.route !== null
+      (s) => !s.dest.pin && s.dest.stationId === selectedStation.id && s.route !== null
     );
     if (existing?.route) return existing.route;
     const nowSec = Math.floor(Date.now() / 1000);
@@ -816,6 +957,33 @@ export function App() {
     sortedStationsByDistance,
     walkByStation,
     stationById,
+    staticData?.transferWalkSec,
+    staticData?.stops,
+    minuteBucket,
+  ]);
+
+  const droppedPinRoute = useMemo(() => {
+    if (!droppedPin || !hasNycLocation || !tripIndex) return null;
+    const nowSec = Math.floor(Date.now() / 1000);
+    return computeRouteToPoint(
+      droppedPin,
+      sortedStationsByDistance,
+      walkByStation,
+      tripIndex,
+      stationById,
+      nowSec,
+      userLocation,
+      staticData?.transferWalkSec,
+      staticData?.stops
+    );
+  }, [
+    droppedPin,
+    hasNycLocation,
+    tripIndex,
+    sortedStationsByDistance,
+    walkByStation,
+    stationById,
+    userLocation,
     staticData?.transferWalkSec,
     staticData?.stops,
     minuteBucket,
@@ -974,6 +1142,8 @@ export function App() {
         trains={liveData?.trains ?? []}
         selectedStationId={selectedStation?.id ?? null}
         selectedTrainId={selectedTrainId}
+        droppedPin={droppedPin}
+        savedPinDestinations={savedPinDestinations}
         activeRoute={activeNavigation?.option ?? null}
         activeRouteDest={activeNavigation?.destStation ?? null}
         activeRouteWalkPaths={navWalkPaths}
@@ -985,6 +1155,8 @@ export function App() {
         flyRequest={flyRequest}
         onSelectStation={handleSelectStation}
         onSelectTrain={handleSelectTrain}
+        onDropPin={handleDropPin}
+        onSelectSavedPin={handleSelectSavedPin}
       />
 
       {/* Top Header Bar: Brand + Desktop 2-Tab Switcher + Map Controls */}
@@ -1290,6 +1462,7 @@ export function App() {
       {activeView === 'map' &&
         selectedTrain &&
         !selectedStation &&
+        !droppedPin &&
         (!activeNavigation || navMapPreview) && (
         <TrainInspector
           train={selectedTrain}
@@ -1469,11 +1642,11 @@ export function App() {
                     {destinations.length === 0 ? (
                       <div className="empty-card">
                         <div className="empty-card-icon">
-                          <Navigation size={18} />
+                          <MapPin size={18} />
                         </div>
                         <div className="empty-card-body">
                           <span>
-                            Save places like Home or Work with a schedule to see live trains from nearby stations.
+                            Save stations or press &amp; hold anywhere on the map to pin places like Home or Work with a schedule.
                           </span>
                           <button
                             id="btn-empty-add-destination"
@@ -1524,6 +1697,7 @@ export function App() {
                             route={route}
                             nowMs={nowMs}
                             onSelectStation={handleSelectStation}
+                            onSelectPin={handleSelectPin}
                             onSelectRouteOption={handleSelectRouteOption}
                             onEdit={handleOpenEditDestination}
                           />
@@ -1532,7 +1706,7 @@ export function App() {
                     ) : (
                       <div className="empty-card">
                         <div className="empty-card-icon">
-                          <Navigation size={18} />
+                          <MapPin size={18} />
                         </div>
                         <div>
                           {activeAtHereDestinations.length > 0
@@ -1630,19 +1804,32 @@ export function App() {
         </section>
       )}
 
-      {/* STOP DEPARTURES & STEP-BY-STEP NAVIGATION VIEW (Opens cleanly from EITHER Map or Destinations & Favorites) */}
-      {(activeNavigation || selectedStation) && !(activeNavigation && navMapPreview && isMobileViewport) && (
+      {/* STOP DEPARTURES, PINNED DESTINATION & STEP-BY-STEP NAVIGATION VIEW */}
+      {(activeNavigation || selectedStation || droppedPin) &&
+        !(activeNavigation && navMapPreview && isMobileViewport) && (
         <>
           {activeView === 'stops' && (
             <div
               className="stop-drawer-backdrop"
-              onClick={activeNavigation ? handleCloseNavigation : handleBackFromStop}
+              onClick={
+                activeNavigation
+                  ? handleCloseNavigation
+                  : droppedPin
+                    ? handleBackFromPin
+                    : handleBackFromStop
+              }
               aria-hidden="true"
             />
           )}
           <aside
             className={`stop-drawer-panel ${activeView === 'stops' ? 'over-stops' : ''}`}
-            aria-label={activeNavigation ? 'Step-by-Step Directions' : 'Station Departures'}
+            aria-label={
+              activeNavigation
+                ? 'Step-by-Step Directions'
+                : droppedPin
+                  ? 'Pinned Destination'
+                  : 'Station Departures'
+            }
           >
             {activeNavigation ? (
               <RouteNavigationView
@@ -1658,7 +1845,13 @@ export function App() {
                 liveData={liveData}
                 userLocation={userLocation}
                 nowMs={nowMs}
-                backLabel={selectedStation ? selectedStation.name : 'Back'}
+                backLabel={
+                  selectedStation
+                    ? selectedStation.name
+                    : droppedPin
+                      ? droppedPin.label
+                      : 'Back'
+                }
                 showViewOnMap={isMobileViewport || activeView === 'stops'}
                 onBack={handleBackFromNavigation}
                 onViewOnMap={handleViewNavigationOnMap}
@@ -1695,6 +1888,28 @@ export function App() {
                 onRequestLocation={() => requestUserLocation(true)}
                 onUseMidtownDemo={handleUseMidtownDemo}
               />
+            ) : droppedPin ? (
+              <PinDestinationView
+                pin={droppedPin}
+                savedDestinations={savedDestinationsForPin}
+                allStations={staticData?.stations ?? []}
+                routeToPin={droppedPinRoute}
+                isRefreshing={isRefreshing}
+                hasNycLocation={hasNycLocation}
+                userLocation={userLocation}
+                nowMs={nowMs}
+                backLabel={activeView === 'stops' ? 'Back' : 'Map'}
+                showViewOnMap={activeView === 'stops'}
+                onBack={handleBackFromPin}
+                onViewOnMap={handleViewPinOnMap}
+                onRefresh={() => void fetchLive(true)}
+                onSaveAsDestination={handleOpenSavePinDestination}
+                onEditDestination={handleOpenEditDestination}
+                onSelectStation={handleSelectStation}
+                onSelectRouteOption={handleSelectRouteOption}
+                onRequestLocation={() => requestUserLocation(true)}
+                onUseMidtownDemo={handleUseMidtownDemo}
+              />
             ) : null}
           </aside>
         </>
@@ -1708,6 +1923,7 @@ export function App() {
           distanceByStation={distanceByStation}
           editing={destModalState.editing}
           initialStationId={destModalState.initialStationId}
+          initialPin={destModalState.initialPin}
           onSave={handleSaveDestination}
           onDelete={handleDeleteDestination}
           onClose={() => setDestModalState(null)}

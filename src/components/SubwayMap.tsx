@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
-import type { LiveTrain, Station, StaticSubwayData } from '../types';
+import type { LiveTrain, PinnedLocation, SavedDestination, Station, StaticSubwayData } from '../types';
 import type { ActiveNavWalkPaths } from '../services/walkingClient';
 import type { DestinationOption } from '../utils/destinations';
 import {
@@ -26,6 +26,8 @@ interface SubwayMapProps {
   trains: LiveTrain[];
   selectedStationId: string | null;
   selectedTrainId: string | null;
+  droppedPin?: PinnedLocation | null;
+  savedPinDestinations?: SavedDestination[];
   activeRoute?: DestinationOption | null;
   activeRouteDest?: Station | null;
   activeRouteWalkPaths?: ActiveNavWalkPaths | null;
@@ -37,6 +39,8 @@ interface SubwayMapProps {
   flyRequest: { lat: number; lon: number; zoom?: number; nonce: number } | null;
   onSelectStation: (stationId: string) => void;
   onSelectTrain: (train: LiveTrain | null) => void;
+  onDropPin?: (coords: { lat: number; lon: number }) => void;
+  onSelectSavedPin?: (dest: SavedDestination) => void;
 }
 
 const NYC_CENTER: [number, number] = [-73.9845, 40.742];
@@ -439,6 +443,8 @@ export function SubwayMap({
   trains,
   selectedStationId,
   selectedTrainId,
+  droppedPin,
+  savedPinDestinations,
   activeRoute,
   activeRouteDest,
   activeRouteWalkPaths,
@@ -450,11 +456,16 @@ export function SubwayMap({
   flyRequest,
   onSelectStation,
   onSelectTrain,
+  onDropPin,
+  onSelectSavedPin,
 }: SubwayMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const userMarkerRef = useRef<maplibregl.Marker | null>(null);
+  const droppedPinMarkerRef = useRef<maplibregl.Marker | null>(null);
+  const savedPinMarkersRef = useRef<maplibregl.Marker[]>([]);
   const popupRef = useRef<maplibregl.Popup | null>(null);
+  const suppressClickUntilRef = useRef<number>(0);
   const [mapReady, setMapReady] = useState(false);
 
   const trainsRef = useRef<LiveTrain[]>(trains);
@@ -474,6 +485,12 @@ export function SubwayMap({
 
   const onSelectTrainRef = useRef(onSelectTrain);
   onSelectTrainRef.current = onSelectTrain;
+
+  const onDropPinRef = useRef(onDropPin);
+  onDropPinRef.current = onDropPin;
+
+  const onSelectSavedPinRef = useRef(onSelectSavedPin);
+  onSelectSavedPinRef.current = onSelectSavedPin;
 
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
@@ -1002,6 +1019,8 @@ export function SubwayMap({
 
       // Click handler: live trains and grey station areas are clickable; MTA/PATH logos are purely visual
       map.on('click', (e) => {
+        if (Date.now() < suppressClickUntilRef.current) return;
+
         const trainHits = map.queryRenderedFeatures(e.point, {
           layers: ['live-trains-bullets'],
         });
@@ -1054,10 +1073,104 @@ export function SubwayMap({
       setMapReady(true);
     });
 
+    // Press-and-hold anywhere on the map (touch or mouse, ~480ms without dragging) to drop a destination pin
+    const canvas = map.getCanvas();
+    let holdTimer: number | null = null;
+    let holdStartX = 0;
+    let holdStartY = 0;
+
+    const cancelHold = () => {
+      if (holdTimer !== null) {
+        window.clearTimeout(holdTimer);
+        holdTimer = null;
+      }
+    };
+
+    const startHold = (clientX: number, clientY: number) => {
+      cancelHold();
+      holdStartX = clientX;
+      holdStartY = clientY;
+      holdTimer = window.setTimeout(() => {
+        holdTimer = null;
+        if (!onDropPinRef.current) return;
+        const rect = canvas.getBoundingClientRect();
+        const relX = holdStartX - rect.left;
+        const relY = holdStartY - rect.top;
+        const lngLat = map.unproject([relX, relY]);
+        suppressClickUntilRef.current = Date.now() + 450;
+        if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+          try {
+            navigator.vibrate(18);
+          } catch {
+            // ignore
+          }
+        }
+        onDropPinRef.current({ lat: lngLat.lat, lon: lngLat.lng });
+      }, 420);
+    };
+
+    const onMouseDown = (e: MouseEvent) => {
+      if (e.button !== 0) return;
+      startHold(e.clientX, e.clientY);
+    };
+    const onMouseMove = (e: MouseEvent) => {
+      if (holdTimer === null) return;
+      if (Math.hypot(e.clientX - holdStartX, e.clientY - holdStartY) > 8) {
+        cancelHold();
+      }
+    };
+    const onTouchStart = (e: TouchEvent) => {
+      if (e.touches.length !== 1) {
+        cancelHold();
+        return;
+      }
+      startHold(e.touches[0].clientX, e.touches[0].clientY);
+    };
+    const onTouchMove = (e: TouchEvent) => {
+      if (holdTimer === null) return;
+      if (e.touches.length !== 1) {
+        cancelHold();
+        return;
+      }
+      if (Math.hypot(e.touches[0].clientX - holdStartX, e.touches[0].clientY - holdStartY) > 10) {
+        cancelHold();
+      }
+    };
+    const onContextMenu = (e: MouseEvent) => {
+      if (Date.now() < suppressClickUntilRef.current) {
+        e.preventDefault();
+      }
+    };
+
+    canvas.addEventListener('mousedown', onMouseDown);
+    canvas.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', cancelHold);
+    canvas.addEventListener('mouseleave', cancelHold);
+    canvas.addEventListener('touchstart', onTouchStart, { passive: true });
+    canvas.addEventListener('touchmove', onTouchMove, { passive: true });
+    canvas.addEventListener('touchend', cancelHold);
+    canvas.addEventListener('touchcancel', cancelHold);
+    canvas.addEventListener('contextmenu', onContextMenu);
+    map.on('dragstart', cancelHold);
+    map.on('zoomstart', cancelHold);
+
     mapRef.current = map;
 
     return () => {
+      cancelHold();
+      canvas.removeEventListener('mousedown', onMouseDown);
+      canvas.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', cancelHold);
+      canvas.removeEventListener('mouseleave', cancelHold);
+      canvas.removeEventListener('touchstart', onTouchStart);
+      canvas.removeEventListener('touchmove', onTouchMove);
+      canvas.removeEventListener('touchend', cancelHold);
+      canvas.removeEventListener('touchcancel', cancelHold);
+      canvas.removeEventListener('contextmenu', onContextMenu);
       userMarkerRef.current?.remove();
+      droppedPinMarkerRef.current?.remove();
+      for (const m of savedPinMarkersRef.current) m.remove();
+      savedPinMarkersRef.current = [];
       popupRef.current?.remove();
       map.remove();
       mapRef.current = null;
@@ -1164,6 +1277,58 @@ export function SubwayMap({
     }
   }, [mapReady, userLocation]);
 
+  // Render active Dropped Pin marker (from press-and-hold or inspecting a pinned destination)
+  useEffect(() => {
+    if (!mapReady || !mapRef.current) return;
+    if (!droppedPin) {
+      droppedPinMarkerRef.current?.remove();
+      droppedPinMarkerRef.current = null;
+      return;
+    }
+
+    if (!droppedPinMarkerRef.current) {
+      const el = document.createElement('div');
+      el.className = 'dropped-pin-marker';
+      el.setAttribute('aria-label', droppedPin.label || 'Pinned location');
+      el.innerHTML = `<div class="dropped-pin-teardrop"><div class="dropped-pin-dot"></div></div><div class="dropped-pin-shadow"></div>`;
+      droppedPinMarkerRef.current = new maplibregl.Marker({ element: el, anchor: 'bottom' })
+        .setLngLat([droppedPin.lon, droppedPin.lat])
+        .addTo(mapRef.current);
+    } else {
+      droppedPinMarkerRef.current.setLngLat([droppedPin.lon, droppedPin.lat]);
+    }
+  }, [mapReady, droppedPin]);
+
+  // Render clickable map badges for saved non-station pinned destinations
+  useEffect(() => {
+    if (!mapReady || !mapRef.current) return;
+    for (const m of savedPinMarkersRef.current) m.remove();
+    savedPinMarkersRef.current = [];
+
+    const list = savedPinDestinations ?? [];
+    for (const dest of list) {
+      if (!dest.pin) continue;
+      const el = document.createElement('button');
+      el.type = 'button';
+      el.className = 'saved-pin-marker';
+      el.title = `${dest.label} (${dest.pin.label})`;
+      el.innerHTML = `<span class="saved-pin-marker-dot"></span><span>${escapeHtml(dest.label)}</span>`;
+      el.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        onSelectSavedPinRef.current?.(dest);
+      });
+      const marker = new maplibregl.Marker({ element: el, anchor: 'bottom' })
+        .setLngLat([dest.pin.lon, dest.pin.lat])
+        .addTo(mapRef.current);
+      savedPinMarkersRef.current.push(marker);
+    }
+
+    return () => {
+      for (const m of savedPinMarkersRef.current) m.remove();
+      savedPinMarkersRef.current = [];
+    };
+  }, [mapReady, savedPinDestinations]);
+
   // Render highlighted active navigation route & fit map bounds once per opened route
   const lastFittedRouteRef = useRef<DestinationOption | null>(null);
   const lastFitNonceRef = useRef<number | undefined>(undefined);
@@ -1227,13 +1392,13 @@ export function SubwayMap({
       center: [flyRequest.lon, flyRequest.lat],
       zoom: flyRequest.zoom ?? Math.max(mapRef.current.getZoom(), 14.2),
       padding:
-        isDesktop && (selectedStationId || activeRoute)
+        isDesktop && (selectedStationId || droppedPin || activeRoute)
           ? { left: 420, right: 32, top: 80, bottom: 32 }
           : { left: 20, right: 20, top: 80, bottom: 80 },
       duration: 700,
       essential: true,
     });
-  }, [mapReady, flyRequest, selectedStationId, activeRoute]);
+  }, [mapReady, flyRequest, selectedStationId, droppedPin, activeRoute]);
 
   return (
     <div
