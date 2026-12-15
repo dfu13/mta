@@ -618,26 +618,77 @@ button {
   right: calc(100% + 10px);
 }
 
-/* ========================================================
-   FAVORITES & NEARBY VIEW (Dedicated Tab Page)
-   ======================================================== */
-.stops-page {
-  position: absolute;
-  inset: 0;
-  z-index: 24;
-  background: var(--bg-canvas);
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  padding-top: 74px;
+.top-nav-left .map-fab.saved-fab {
+  width: 46px;
+  height: 46px;
+  flex-shrink: 0;
 }
 
-.stops-page-scroll {
+.map-fab.saved-active {
+  background: var(--ink-primary);
+  color: #ffffff;
+  border-color: var(--ink-primary);
+}
+
+.map-fab.saved-active:hover {
+  background: var(--ink-primary);
+  color: #ffffff;
+  border-color: var(--ink-primary);
+}
+
+/* ========================================================
+   DESTINATIONS & FAVORITES WINDOW (Left Panel on Desktop, Full-Screen on Mobile)
+   ======================================================== */
+.saved-window-panel {
+  position: absolute;
+  top: 72px;
+  left: 14px;
+  bottom: 14px;
+  width: 416px;
+  max-width: calc(100vw - 28px);
+  border-radius: var(--radius-lg);
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-hairline);
+  box-shadow: var(--shadow-lg);
+  z-index: 40;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  animation: slideInPanel 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.saved-window-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px 12px 16px;
+  border-bottom: 1px solid var(--border-hairline);
+  background: var(--surface-solid);
+  flex-shrink: 0;
+}
+
+.saved-window-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 14px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: var(--ink-primary);
+}
+
+.saved-window-scroll {
   flex: 1;
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
   overscroll-behavior: contain;
-  padding: 10px 18px 40px;
+  padding: 14px 14px 28px;
+}
+
+.saved-window-panel .stops-grid,
+.saved-window-panel .destinations-grid {
+  grid-template-columns: 1fr;
 }
 
 .stops-page-inner {
@@ -645,7 +696,7 @@ button {
   margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 22px;
+  gap: 20px;
 }
 
 .stops-search-bar {
@@ -1634,15 +1685,21 @@ button.arrival-row.clickable:hover .arrival-chevron {
     top: max(10px, env(safe-area-inset-top));
     left: 10px;
     right: 10px;
-    gap: 8px;
+    gap: 6px;
     align-items: center;
-    z-index: 30;
+    z-index: 45;
   }
 
   .top-nav-left {
     flex: 1;
     min-width: 0;
+    gap: 6px;
     flex-wrap: nowrap;
+  }
+
+  .top-nav-left .map-fab.saved-fab {
+    width: 42px;
+    height: 42px;
   }
 
   .brand-pill {
@@ -1703,7 +1760,7 @@ button.arrival-row.clickable:hover .arrival-chevron {
 
   .map-fab-stack {
     right: 12px;
-    bottom: calc(var(--bottom-nav-height) + env(safe-area-inset-bottom) + 14px);
+    bottom: calc(env(safe-area-inset-bottom) + 16px);
   }
 
   .train-inspector {
@@ -1711,17 +1768,31 @@ button.arrival-row.clickable:hover .arrival-chevron {
     right: 64px;
     width: auto;
     max-width: none;
-    bottom: calc(var(--bottom-nav-height) + env(safe-area-inset-bottom) + 12px);
+    bottom: calc(env(safe-area-inset-bottom) + 14px);
   }
 
-  /* Full-screen Favorites & Nearby tab above bottom nav */
-  .stops-page {
-    padding-top: max(12px, env(safe-area-inset-top));
-    padding-bottom: calc(var(--bottom-nav-height) + env(safe-area-inset-bottom));
+  /* Destinations & Favorites Window covers the mobile map while keeping top search + Star toggle visible */
+  .saved-window-panel {
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: 100%;
+    max-width: 100%;
+    border-radius: 0;
+    border: none;
+    box-shadow: none;
+    z-index: 40;
+    padding-top: calc(max(10px, env(safe-area-inset-top)) + 52px);
+    padding-bottom: env(safe-area-inset-bottom);
   }
 
-  .stops-page-scroll {
-    padding: 8px 14px 28px;
+  .saved-window-header {
+    border-top: 1px solid var(--border-hairline);
+  }
+
+  .saved-window-scroll {
+    padding: 12px 14px 28px;
   }
 
   .stops-grid {
@@ -3344,7 +3415,7 @@ button.dest-itin-row.clickable:hover .dest-itin-nav-chevron {
   position: absolute;
   left: 10px;
   right: 10px;
-  bottom: calc(var(--bottom-nav-height) + env(safe-area-inset-bottom) + 12px);
+  bottom: calc(env(safe-area-inset-bottom) + 14px);
   z-index: 44;
   border-radius: var(--radius-lg);
   background: rgba(255, 255, 255, 0.96);
@@ -3415,7 +3486,7 @@ button.dest-itin-row.clickable:hover .dest-itin-nav-chevron {
 
 @media (max-width: 780px) {
   .map-fab-stack.above-nav-bar {
-    bottom: calc(var(--bottom-nav-height) + env(safe-area-inset-bottom) + 96px);
+    bottom: calc(env(safe-area-inset-bottom) + 96px);
   }
 }
 
