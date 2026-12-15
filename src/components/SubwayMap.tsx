@@ -1301,7 +1301,7 @@ export function SubwayMap({
       const el = document.createElement('div');
       el.className = 'dropped-pin-marker';
       el.setAttribute('aria-label', droppedPin.label || 'Pinned location');
-      el.innerHTML = `<div class="dropped-pin-teardrop"><div class="dropped-pin-dot"></div></div><div class="dropped-pin-shadow"></div>`;
+      el.innerHTML = `<div class="dropped-pin-body"><div class="dropped-pin-teardrop"><div class="dropped-pin-dot"></div></div><div class="dropped-pin-shadow"></div></div>`;
       droppedPinMarkerRef.current = new maplibregl.Marker({ element: el, anchor: 'bottom' })
         .setLngLat([droppedPin.lon, droppedPin.lat])
         .addTo(mapRef.current);
@@ -1335,6 +1335,11 @@ export function SubwayMap({
     const list = savedPinDestinations ?? [];
     for (const dest of list) {
       if (!dest.pin) continue;
+      // Keep the MapLibre marker root element free of CSS transitions/transforms so
+      // panning and zooming update its position immediately with zero lag.
+      const wrap = document.createElement('div');
+      wrap.className = 'saved-pin-marker-wrap';
+
       const el = document.createElement('button');
       el.type = 'button';
       el.className = `saved-pin-marker ${dest.icon}`;
@@ -1345,7 +1350,9 @@ export function SubwayMap({
         ev.stopPropagation();
         onSelectSavedPinRef.current?.(dest);
       });
-      const marker = new maplibregl.Marker({ element: el, anchor: 'center' })
+      wrap.appendChild(el);
+
+      const marker = new maplibregl.Marker({ element: wrap, anchor: 'center' })
         .setLngLat([dest.pin.lon, dest.pin.lat])
         .addTo(mapRef.current);
       savedPinMarkersRef.current.push(marker);
