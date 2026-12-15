@@ -38,6 +38,7 @@ import {
   MAX_WALK_MATRIX_TARGETS,
   type ActiveNavWalkPaths,
 } from './services/walkingClient';
+import { usePlaceSearch } from './hooks/usePlaceSearch';
 import { SubwayMap, type UserLocation } from './components/SubwayMap';
 import { StopView } from './components/StopView';
 import { PinDestinationView } from './components/PinDestinationView';
@@ -805,13 +806,30 @@ export function App() {
   );
 
   const mapSearchResults = useMemo(
-    () => filterStationsByQuery(mapSearchQuery, 10),
+    () => filterStationsByQuery(mapSearchQuery, 6),
     [filterStationsByQuery, mapSearchQuery]
   );
 
   const stopsSearchResults = useMemo(
-    () => filterStationsByQuery(stopsSearchQuery, 30),
+    () => filterStationsByQuery(stopsSearchQuery, 24),
     [filterStationsByQuery, stopsSearchQuery]
+  );
+
+  const { results: mapPlaceResults, loading: mapPlacesLoading } = usePlaceSearch(mapSearchQuery, {
+    enabled: activeView === 'map',
+    biasLat: hasNycLocation ? userLocation?.lat : undefined,
+    biasLon: hasNycLocation ? userLocation?.lon : undefined,
+    limit: 5,
+  });
+
+  const { results: stopsPlaceResults, loading: stopsPlacesLoading } = usePlaceSearch(
+    stopsSearchQuery,
+    {
+      enabled: activeView === 'stops',
+      biasLat: hasNycLocation ? userLocation?.lat : undefined,
+      biasLon: hasNycLocation ? userLocation?.lon : undefined,
+      limit: 6,
+    }
   );
 
   const sortedStationsByDistance = useMemo(() => {
@@ -1227,7 +1245,7 @@ export function App() {
                   id="map-search-input"
                   type="text"
                   className="map-search-input"
-                  placeholder="Jump to station..."
+                  placeholder="Search station, address, or place..."
                   value={mapSearchQuery}
                   onChange={(e) => setMapSearchQuery(e.target.value)}
                   autoComplete="off"
@@ -1244,35 +1262,85 @@ export function App() {
                 )}
 
                 {mapSearchQuery.trim() && (
-                  <div className="map-search-dropdown">
-                    {mapSearchResults.length === 0 ? (
-                      <div style={{ padding: '12px', fontSize: 13, color: 'var(--ink-muted)' }}>
-                        No stations found
-                      </div>
-                    ) : (
-                      mapSearchResults.map((st) => (
-                        <button
-                          key={st.id}
-                          type="button"
-                          className="search-result-row"
-                          onClick={() => handleSelectStation(st.id)}
-                        >
-                          <div style={{ minWidth: 0 }}>
-                            <div style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--ink-primary)' }}>
-                              {st.name}
+                  <div className="map-search-dropdown" id="map-search-dropdown">
+                    {mapSearchResults.length > 0 && (
+                      <>
+                        {(mapPlaceResults.length > 0 || mapPlacesLoading) && (
+                          <div className="search-section-label">Subway &amp; PATH Stations</div>
+                        )}
+                        {mapSearchResults.map((st) => (
+                          <button
+                            key={st.id}
+                            type="button"
+                            className="search-result-row"
+                            onClick={() => handleSelectStation(st.id)}
+                          >
+                            <div style={{ minWidth: 0 }}>
+                              <div style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--ink-primary)' }}>
+                                {st.name}
+                              </div>
+                              <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
+                                {st.borough}
+                              </div>
                             </div>
-                            <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
-                              {st.borough}
+                            <div className="station-card-bullets" style={{ justifyContent: 'flex-end' }}>
+                              {st.routes.slice(0, 6).map((r) => (
+                                <RouteBullet key={r} routeId={r} size="sm" />
+                              ))}
                             </div>
-                          </div>
-                          <div className="station-card-bullets" style={{ justifyContent: 'flex-end' }}>
-                            {st.routes.slice(0, 6).map((r) => (
-                              <RouteBullet key={r} routeId={r} size="sm" />
-                            ))}
-                          </div>
-                        </button>
-                      ))
+                          </button>
+                        ))}
+                      </>
                     )}
+
+                    {mapSearchQuery.trim().length >= 2 &&
+                      (mapPlacesLoading || mapPlaceResults.length > 0) && (
+                        <>
+                          <div className="search-section-label">
+                            Addresses &amp; Places{mapPlacesLoading ? ' · Searching…' : ''}
+                          </div>
+                          {mapPlaceResults.map((place) => (
+                            <button
+                              key={place.id}
+                              type="button"
+                              className="search-result-row"
+                              onClick={() => {
+                                handleSelectPin({
+                                  lat: place.lat,
+                                  lon: place.lon,
+                                  label: place.name,
+                                });
+                                setMapSearchQuery('');
+                              }}
+                            >
+                              <div className="place-result-left">
+                                <span className="place-result-icon" aria-hidden="true">
+                                  <MapPin size={13} />
+                                </span>
+                                <div style={{ minWidth: 0 }}>
+                                  <div style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--ink-primary)' }}>
+                                    {place.name}
+                                  </div>
+                                  <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
+                                    {place.subtitle}
+                                  </div>
+                                </div>
+                              </div>
+                              {place.category && (
+                                <span className="place-result-cat">{place.category}</span>
+                              )}
+                            </button>
+                          ))}
+                        </>
+                      )}
+
+                    {mapSearchResults.length === 0 &&
+                      !mapPlacesLoading &&
+                      mapPlaceResults.length === 0 && (
+                        <div style={{ padding: '12px', fontSize: 13, color: 'var(--ink-muted)' }}>
+                          No stations or places found
+                        </div>
+                      )}
                   </div>
                 )}
               </div>
@@ -1484,7 +1552,7 @@ export function App() {
                   id="station-search-input"
                   type="text"
                   className="stops-search-input"
-                  placeholder="Search stations or lines..."
+                  placeholder="Search stations, addresses, or places..."
                   value={stopsSearchQuery}
                   onChange={(e) => setStopsSearchQuery(e.target.value)}
                   autoComplete="off"
@@ -1502,38 +1570,93 @@ export function App() {
               </div>
 
               {stopsSearchQuery.trim() ? (
-                <div>
-                  <div className="section-head">
-                    <h2 className="section-label">
-                      Matching Stations ({stopsSearchResults.length})
-                    </h2>
-                  </div>
-                  {stopsSearchResults.length === 0 ? (
-                    <div className="empty-card">
-                      <div className="empty-card-icon">
-                        <Search size={18} />
-                      </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+                  {stopsSearchQuery.trim().length >= 2 &&
+                    (stopsPlacesLoading || stopsPlaceResults.length > 0) && (
                       <div>
-                        No stations matched &ldquo;{stopsSearchQuery}&rdquo;. Try a street name, hub, or train line.
+                        <div className="section-head">
+                          <h2 className="section-label">
+                            Addresses &amp; Places
+                            {stopsPlacesLoading ? ' · Searching…' : ` (${stopsPlaceResults.length})`}
+                          </h2>
+                        </div>
+                        {stopsPlaceResults.length > 0 && (
+                          <div className="place-search-grid">
+                            {stopsPlaceResults.map((place) => (
+                              <button
+                                key={place.id}
+                                type="button"
+                                className="place-result-card"
+                                onClick={() => {
+                                  handleSelectPin({
+                                    lat: place.lat,
+                                    lon: place.lon,
+                                    label: place.name,
+                                  });
+                                }}
+                              >
+                                <div className="place-result-left">
+                                  <span className="place-result-icon" aria-hidden="true">
+                                    <MapPin size={14} />
+                                  </span>
+                                  <div style={{ minWidth: 0 }}>
+                                    <div style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--ink-primary)' }}>
+                                      {place.name}
+                                    </div>
+                                    <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', marginTop: 2 }}>
+                                      {place.subtitle}
+                                    </div>
+                                  </div>
+                                </div>
+                                {place.category && (
+                                  <span className="place-result-cat">{place.category}</span>
+                                )}
+                              </button>
+                            ))}
+                          </div>
+                        )}
                       </div>
+                    )}
+
+                  <div>
+                    <div className="section-head">
+                      <h2 className="section-label">
+                        Matching Stations ({stopsSearchResults.length})
+                      </h2>
                     </div>
-                  ) : (
-                    <div className="stops-grid">
-                      {stopsSearchResults.map((st) => (
-                        <StationCard
-                          key={st.id}
-                          station={st}
-                          nextArrivals={liveData?.nextByStation[st.id] ?? []}
-                          walkEstimate={walkByStation.get(st.id) ?? null}
-                          isFavorite={favoriteIds.has(st.id)}
-                          destinationLabels={destinationsByStation.get(st.id)?.map((d) => d.label)}
-                          nowMs={nowMs}
-                          onSelect={handleSelectStation}
-                          onToggleFavorite={handleToggleFavorite}
-                        />
-                      ))}
-                    </div>
-                  )}
+                    {stopsSearchResults.length === 0 ? (
+                      !stopsPlacesLoading && stopsPlaceResults.length === 0 ? (
+                        <div className="empty-card">
+                          <div className="empty-card-icon">
+                            <Search size={18} />
+                          </div>
+                          <div>
+                            No stations or places matched &ldquo;{stopsSearchQuery}&rdquo;. Try an address, restaurant, street, or train line.
+                          </div>
+                        </div>
+                      ) : (
+                        <div style={{ fontSize: 12.5, color: 'var(--ink-muted)', padding: '2px 2px 6px' }}>
+                          No subway or PATH stations matched &ldquo;{stopsSearchQuery}&rdquo;.
+                        </div>
+                      )
+                    ) : (
+                      <div className="stops-grid">
+                        {stopsSearchResults.map((st) => (
+                          <StationCard
+                            key={st.id}
+                            station={st}
+                            nextArrivals={liveData?.nextByStation[st.id] ?? []}
+                            walkEstimate={walkByStation.get(st.id) ?? null}
+                            isFavorite={favoriteIds.has(st.id)}
+                            destinationLabels={destinationsByStation.get(st.id)?.map((d) => d.label)}
+                            nowMs={nowMs}
+                            onSelect={handleSelectStation}
+                            onToggleFavorite={handleToggleFavorite}
+                          />
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 </div>
               ) : (
                 <>
@@ -1924,6 +2047,7 @@ export function App() {
           editing={destModalState.editing}
           initialStationId={destModalState.initialStationId}
           initialPin={destModalState.initialPin}
+          biasLocation={hasNycLocation ? userLocation : null}
           onSave={handleSaveDestination}
           onDelete={handleDeleteDestination}
           onClose={() => setDestModalState(null)}

@@ -7,6 +7,7 @@ import type {
   SavedDestination,
   Station,
 } from '../types';
+import { usePlaceSearch } from '../hooks/usePlaceSearch';
 import {
   createDestinationId,
   formatScheduleSummary,
@@ -35,6 +36,7 @@ interface DestinationModalProps {
   editing: SavedDestination | null;
   initialStationId?: string | null;
   initialPin?: PinnedLocation | null;
+  biasLocation?: { lat: number; lon: number } | null;
   onSave: (destination: SavedDestination) => void;
   onDelete?: (id: string) => void;
   onClose: () => void;
@@ -47,6 +49,7 @@ export function DestinationModal({
   editing,
   initialStationId,
   initialPin,
+  biasLocation,
   onSave,
   onDelete,
   onClose,
@@ -70,6 +73,13 @@ export function DestinationModal({
       : { ...SCHEDULE_PRESETS[0].schedule, days: [...SCHEDULE_PRESETS[0].schedule.days] }
   );
   const [confirmDelete, setConfirmDelete] = useState(false);
+
+  const { results: placeResults, loading: placesLoading } = usePlaceSearch(stationQuery, {
+    enabled: pickingStation,
+    biasLat: biasLocation?.lat,
+    biasLon: biasLocation?.lon,
+    limit: 5,
+  });
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -107,7 +117,7 @@ export function DestinationModal({
         if (aExact !== bExact) return aExact - bExact;
         return (distanceByStation.get(a.id) ?? 999) - (distanceByStation.get(b.id) ?? 999);
       })
-      .slice(0, 14);
+      .slice(0, 8);
   }, [stationQuery, stations, stationById, distanceByStation]);
 
   const toggleDay = (day: number) => {
@@ -189,7 +199,7 @@ export function DestinationModal({
           {/* 1. Target Selection (Pinned location OR Subway station) */}
           <div className="form-field">
             <label className="form-label" htmlFor="dest-station-search">
-              {pinLocation && !pickingStation ? 'Pinned destination' : 'Destination station'}
+              {pinLocation && !pickingStation ? 'Pinned destination' : 'Destination'}
             </label>
 
             {pinLocation && !pickingStation ? (
@@ -211,7 +221,7 @@ export function DestinationModal({
                     setStationQuery('');
                   }}
                 >
-                  Use station
+                  Change
                 </button>
               </div>
             ) : selectedStation && !pickingStation ? (
@@ -243,7 +253,7 @@ export function DestinationModal({
                     id="dest-station-search"
                     type="text"
                     className="form-input with-icon"
-                    placeholder="Search station (e.g. 14 St, Queens Plaza)..."
+                    placeholder="Search station, address, or place (e.g. 350 5th Ave, Chelsea Market)..."
                     value={stationQuery}
                     onChange={(e) => setStationQuery(e.target.value)}
                     autoComplete="off"
@@ -260,40 +270,86 @@ export function DestinationModal({
                     </button>
                   )}
                 </div>
-                <div className="dest-picker-results" role="listbox" aria-label="Matching stations">
-                  {filteredStations.length === 0 ? (
-                    <div className="dest-picker-empty">No stations found</div>
-                  ) : (
-                    filteredStations.map((st) => (
-                      <button
-                        key={st.id}
-                        type="button"
-                        role="option"
-                        aria-selected={st.id === stationId}
-                        className={`dest-picker-row ${st.id === stationId ? 'selected' : ''}`}
-                        onClick={() => {
-                          setPinLocation(null);
-                          setStationId(st.id);
-                          setPickingStation(false);
-                          setStationQuery('');
-                        }}
-                      >
-                        <div style={{ minWidth: 0 }}>
-                          <div className="dest-picker-name">{st.name}</div>
-                          <div className="dest-picker-borough">{st.borough}</div>
-                        </div>
-                        <div className="station-card-bullets" style={{ justifyContent: 'flex-end' }}>
-                          {st.routes.slice(0, 6).map((r) => (
-                            <RouteBullet key={r} routeId={r} size="sm" />
-                          ))}
-                        </div>
-                      </button>
-                    ))
+                <div className="dest-picker-results" role="listbox" aria-label="Matching stations and places">
+                  {stationQuery.trim().length >= 2 && (placesLoading || placeResults.length > 0) && (
+                    <>
+                      <div className="search-section-label">
+                        Addresses &amp; Places{placesLoading ? ' · Searching…' : ''}
+                      </div>
+                      {placeResults.map((place) => (
+                        <button
+                          key={place.id}
+                          type="button"
+                          role="option"
+                          aria-selected={false}
+                          className="dest-picker-row"
+                          onClick={() => {
+                            setPinLocation({ lat: place.lat, lon: place.lon, label: place.name });
+                            setStationId('');
+                            if (!label.trim()) {
+                              setLabel(place.name.slice(0, 32));
+                            }
+                            setPickingStation(false);
+                            setStationQuery('');
+                          }}
+                        >
+                          <div className="place-result-left">
+                            <span className="place-result-icon" aria-hidden="true">
+                              <MapPin size={13} />
+                            </span>
+                            <div style={{ minWidth: 0 }}>
+                              <div className="dest-picker-name">{place.name}</div>
+                              <div className="dest-picker-borough">{place.subtitle}</div>
+                            </div>
+                          </div>
+                          {place.category && (
+                            <span className="place-result-cat">{place.category}</span>
+                          )}
+                        </button>
+                      ))}
+                    </>
+                  )}
+
+                  {filteredStations.length > 0 && (
+                    <>
+                      {stationQuery.trim().length >= 2 && (
+                        <div className="search-section-label">Subway &amp; PATH Stations</div>
+                      )}
+                      {filteredStations.map((st) => (
+                        <button
+                          key={st.id}
+                          type="button"
+                          role="option"
+                          aria-selected={st.id === stationId}
+                          className={`dest-picker-row ${st.id === stationId ? 'selected' : ''}`}
+                          onClick={() => {
+                            setPinLocation(null);
+                            setStationId(st.id);
+                            setPickingStation(false);
+                            setStationQuery('');
+                          }}
+                        >
+                          <div style={{ minWidth: 0 }}>
+                            <div className="dest-picker-name">{st.name}</div>
+                            <div className="dest-picker-borough">{st.borough}</div>
+                          </div>
+                          <div className="station-card-bullets" style={{ justifyContent: 'flex-end' }}>
+                            {st.routes.slice(0, 6).map((r) => (
+                              <RouteBullet key={r} routeId={r} size="sm" />
+                            ))}
+                          </div>
+                        </button>
+                      ))}
+                    </>
+                  )}
+
+                  {filteredStations.length === 0 && !placesLoading && placeResults.length === 0 && (
+                    <div className="dest-picker-empty">No stations or places found</div>
                   )}
                 </div>
                 <div className="dest-pin-tip">
                   <MapPin size={12} />
-                  <span>Tip: Press &amp; hold anywhere on the map to pin a custom destination.</span>
+                  <span>Tip: You can also press &amp; hold anywhere on the map to drop a pin.</span>
                 </div>
               </div>
             )}
