@@ -354,6 +354,7 @@ export function App() {
       }
       const stationId = resolveStationId(rawId);
       const st = stationById.get(stationId);
+      setSavedWindowOpen(false);
       setActiveNavigation(null);
       setNavMapPreview(false);
       setDroppedPin(null);
@@ -377,6 +378,7 @@ export function App() {
     const fallbackLabel = `${lat.toFixed(4)}, ${lon.toFixed(4)}`;
     const initialPin: PinnedLocation = { lat, lon, label: fallbackLabel };
 
+    setSavedWindowOpen(false);
     setActiveNavigation(null);
     setNavMapPreview(false);
     setSelectedStationId(null);
@@ -401,6 +403,7 @@ export function App() {
   }, []);
 
   const handleSelectPin = useCallback((pin: PinnedLocation) => {
+    setSavedWindowOpen(false);
     setActiveNavigation(null);
     setNavMapPreview(false);
     setSelectedStationId(null);
@@ -421,6 +424,7 @@ export function App() {
   );
 
   const handleBackFromPin = useCallback(() => {
+    setSavedWindowOpen(false);
     setActiveNavigation(null);
     setNavMapPreview(false);
     setDroppedPin(null);
@@ -443,6 +447,7 @@ export function App() {
   }, [droppedPin, isMobileViewport]);
 
   const handleBackFromStop = useCallback(() => {
+    setSavedWindowOpen(false);
     setActiveNavigation(null);
     setNavMapPreview(false);
     setSelectedStationId(null);
@@ -454,11 +459,38 @@ export function App() {
 
   const handleSelectRouteOption = useCallback(
     (option: DestinationOption, destStation: Station, destinationLabel?: string) => {
+      setSavedWindowOpen(false);
       setSelectedTrainId(null);
       setNavMapPreview(false);
+      // Always associate navigation with the destination location so Back returns to it
+      if (isPinStationId(destStation.id)) {
+        setSelectedStationId(null);
+        setDroppedPin((cur) => {
+          if (
+            cur &&
+            Math.abs(cur.lat - destStation.lat) < 0.0001 &&
+            Math.abs(cur.lon - destStation.lon) < 0.0001
+          ) {
+            return cur;
+          }
+          return {
+            lat: destStation.lat,
+            lon: destStation.lon,
+            label: destStation.name,
+          };
+        });
+      } else {
+        const resolvedId = resolveStationId(destStation.id);
+        setDroppedPin(null);
+        setSelectedStationId(resolvedId);
+        const nextUrl = `/stop/${encodeURIComponent(resolvedId)}`;
+        if (window.location.pathname !== nextUrl) {
+          window.history.pushState({ stationId: resolvedId }, '', nextUrl);
+        }
+      }
       setActiveNavigation({ option, destStation, destinationLabel });
     },
-    []
+    [resolveStationId]
   );
 
   const handleBackFromNavigation = useCallback(() => {
@@ -467,6 +499,7 @@ export function App() {
   }, []);
 
   const handleCloseNavigation = useCallback(() => {
+    setSavedWindowOpen(false);
     setNavMapPreview(false);
     setActiveNavigation(null);
     setSelectedStationId(null);
@@ -485,7 +518,7 @@ export function App() {
   }, [isMobileViewport]);
 
   const handleToggleSavedWindow = useCallback(() => {
-    if (savedWindowOpen && !selectedStationId && !droppedPin && !activeNavigation) {
+    if (savedWindowOpen) {
       setSavedWindowOpen(false);
       return;
     }
@@ -498,7 +531,7 @@ export function App() {
       window.history.pushState({}, '', '/');
     }
     setSavedWindowOpen(true);
-  }, [savedWindowOpen, selectedStationId, droppedPin, activeNavigation]);
+  }, [savedWindowOpen]);
 
   const handleViewSelectedOnMap = useCallback(() => {
     if (!selectedStation) return;
@@ -1263,24 +1296,13 @@ export function App() {
           <button
             id="btn-open-saved"
             type="button"
-            className={`map-fab saved-fab ${
-              savedWindowOpen && !selectedLocation && !activeNavigation ? 'saved-active' : ''
-            }`}
+            className={`map-fab saved-fab ${savedWindowOpen ? 'saved-active' : ''}`}
             onClick={handleToggleSavedWindow}
-            aria-expanded={savedWindowOpen && !selectedLocation && !activeNavigation}
-            aria-label="Destinations and Favorites"
-            title={
-              savedWindowOpen && !selectedLocation && !activeNavigation
-                ? 'Close Destinations & Favorites'
-                : 'Open Destinations & Favorites'
-            }
+            aria-expanded={savedWindowOpen}
+            aria-label="Favorites"
+            title={savedWindowOpen ? 'Close Favorites' : 'Open Favorites'}
           >
-            <Star
-              size={18}
-              fill={
-                savedWindowOpen && !selectedLocation && !activeNavigation ? 'currentColor' : 'none'
-              }
-            />
+            <Star size={18} fill={savedWindowOpen ? 'currentColor' : 'none'} />
             {activeVisibleDestinations.length > 0 && (
               <span className="map-fab-badge">{activeVisibleDestinations.length}</span>
             )}
@@ -1420,28 +1442,18 @@ export function App() {
         />
       )}
 
-      {/* DESTINATIONS & FAVORITES WINDOW (Left Panel on Desktop, Covers Map on Mobile) */}
+      {/* FAVORITES WINDOW (Left Panel on Desktop, Covers Map on Mobile) */}
       {savedWindowOpen && (
         <aside
           className="saved-window-panel"
           id="favorites-nearby-view"
-          aria-label="Destinations and Favorites"
+          aria-label="Favorites"
         >
           <div className="saved-window-header">
             <div className="saved-window-title">
               <Star size={15} fill="currentColor" />
-              <span>Destinations &amp; Favorites</span>
+              <span>Favorites</span>
             </div>
-            <button
-              id="btn-close-saved-window"
-              type="button"
-              className="icon-btn"
-              onClick={() => setSavedWindowOpen(false)}
-              aria-label="Close Destinations and Favorites"
-              title="Close"
-            >
-              <X size={15} />
-            </button>
           </div>
           <div className="saved-window-scroll">
             <div className="stops-page-inner">
@@ -1452,8 +1464,8 @@ export function App() {
                         <LocateFixed size={16} />
                         <span className="location-banner-text">
                           {geoState === 'outside'
-                            ? 'Your GPS is outside NYC. Preview nearby stops from Midtown?'
-                            : 'Enable GPS to sort nearby stops, or preview from Midtown.'}
+                            ? 'Your GPS is outside NYC. Preview nearby stations from Midtown?'
+                            : 'Enable GPS to sort nearby stations, or preview from Midtown.'}
                         </span>
                       </div>
                       <button
@@ -1467,11 +1479,11 @@ export function App() {
                     </div>
                   )}
 
-                  {/* Section 1: Frequent Destinations */}
+                  {/* Section 1: Saved Destinations */}
                   <div>
                     <div className="section-head">
                       <h2 className="section-label">
-                        Frequent Destinations
+                        Saved Destinations
                         {hasNycLocation && activeVisibleDestinations.length > 0
                           ? ` (${activeVisibleDestinations.length})`
                           : ''}
@@ -1627,11 +1639,11 @@ export function App() {
                     )}
                   </div>
 
-                  {/* Section 2: Saved Favorites */}
+                  {/* Section 2: Saved Stations */}
                   <div>
                     <div className="section-head">
                       <h2 className="section-label">
-                        Saved Favorites ({favoriteStations.length})
+                        Saved Stations ({favoriteStations.length})
                       </h2>
                       {favoriteStations.length > 0 && (
                         <span style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
@@ -1646,7 +1658,7 @@ export function App() {
                           <Star size={18} />
                         </div>
                         <div>
-                          No favorite stops yet. Tap the star icon on any station below or on the map to pin your regular stops here.
+                          No saved stations yet. Tap the star icon on any station below or on the map to pin your regular stations here.
                         </div>
                       </div>
                     ) : (
@@ -1668,16 +1680,10 @@ export function App() {
                     )}
                   </div>
 
-                  {/* Section 3: Nearby Stops */}
+                  {/* Section 3: Nearby Stations */}
                   <div>
                     <div className="section-head">
-                      <h2 className="section-label">
-                        {hasNycLocation && userLocation
-                          ? userLocation.simulated
-                            ? 'Nearby Stops — Midtown Preview'
-                            : 'Closest Stops to You'
-                          : 'Major NYC Transfer Hubs'}
-                      </h2>
+                      <h2 className="section-label">Nearby Stations</h2>
                       {!userLocation && geoState !== 'denied' && (
                         <button
                           type="button"
@@ -1736,9 +1742,9 @@ export function App() {
                     ? selectedLocation.kind === 'station'
                       ? selectedLocation.station.name
                       : selectedLocation.pin.label
-                    : 'Back'
+                    : activeNavigation.destStation.name
                 }
-                showViewOnMap={isMobileViewport || savedWindowOpen}
+                showViewOnMap={isMobileViewport}
                 onBack={handleBackFromNavigation}
                 onViewOnMap={handleViewNavigationOnMap}
                 onClose={handleCloseNavigation}
@@ -1775,8 +1781,8 @@ export function App() {
                 hasNycLocation={hasNycLocation}
                 userLocation={userLocation}
                 nowMs={nowMs}
-                backLabel={savedWindowOpen ? 'Back' : 'Map'}
-                showViewOnMap={savedWindowOpen}
+                backLabel="Map"
+                showViewOnMap={false}
                 onBack={
                   selectedLocation.kind === 'station' ? handleBackFromStop : handleBackFromPin
                 }
