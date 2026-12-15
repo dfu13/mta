@@ -1181,45 +1181,10 @@ export function App() {
         onSelectSavedPin={handleSelectSavedPin}
       />
 
-      {/* Top Header Bar: Desktop 2-Tab Switcher + Quick Map Search */}
+      {/* Top Header Bar: Top-Left Search + Desktop Tabs, Top-Right Filter & Refresh */}
       <header className="top-nav">
         <div className="top-nav-left">
-          {/* Desktop 2-Tab Navigation */}
-          <nav className="desktop-tab-bar" aria-label="Main views">
-            <button
-              id="desktop-tab-map"
-              type="button"
-              className={`desktop-tab-btn ${activeView === 'map' ? 'active' : ''}`}
-              onClick={() => handleSwitchTab('map')}
-            >
-              <MapIcon size={15} />
-              <span>Map</span>
-            </button>
-            <button
-              id="desktop-tab-stops"
-              type="button"
-              className={`desktop-tab-btn ${activeView === 'stops' ? 'active' : ''}`}
-              onClick={() => handleSwitchTab('stops')}
-            >
-              <Star size={15} fill={activeView === 'stops' ? 'currentColor' : 'none'} />
-              <span>Destinations &amp; Favorites</span>
-              {activeVisibleDestinations.length > 0 && (
-                <span
-                  className="tab-badge"
-                  title={`${activeVisibleDestinations.length} active frequent ${
-                    activeVisibleDestinations.length === 1 ? 'destination' : 'destinations'
-                  }`}
-                >
-                  {activeVisibleDestinations.length}
-                </span>
-              )}
-            </button>
-          </nav>
-        </div>
-
-        {/* Right Controls: Quick Map Search */}
-        {activeView === 'map' && (
-          <div className="map-controls-row">
+          {activeView === 'map' && (
             <div className="map-search-wrap">
               <Search size={15} className="search-icon" />
               <input
@@ -1325,111 +1290,148 @@ export function App() {
                 </div>
               )}
             </div>
+          )}
+
+          {/* Desktop 2-Tab Navigation */}
+          <nav className="desktop-tab-bar" aria-label="Main views">
+            <button
+              id="desktop-tab-map"
+              type="button"
+              className={`desktop-tab-btn ${activeView === 'map' ? 'active' : ''}`}
+              onClick={() => handleSwitchTab('map')}
+            >
+              <MapIcon size={15} />
+              <span>Map</span>
+            </button>
+            <button
+              id="desktop-tab-stops"
+              type="button"
+              className={`desktop-tab-btn ${activeView === 'stops' ? 'active' : ''}`}
+              onClick={() => handleSwitchTab('stops')}
+            >
+              <Star size={15} fill={activeView === 'stops' ? 'currentColor' : 'none'} />
+              <span>Destinations &amp; Favorites</span>
+              {activeVisibleDestinations.length > 0 && (
+                <span
+                  className="tab-badge"
+                  title={`${activeVisibleDestinations.length} active frequent ${
+                    activeVisibleDestinations.length === 1 ? 'destination' : 'destinations'
+                  }`}
+                >
+                  {activeVisibleDestinations.length}
+                </span>
+              )}
+            </button>
+          </nav>
+        </div>
+
+        {/* Top-Right Controls: Icon-Only Line Filter + Refresh with Staleness */}
+        {activeView === 'map' && (
+          <div className="map-controls-row">
+            <button
+              id="btn-line-filter"
+              type="button"
+              className={`map-fab filter-fab ${
+                activeLineFilter.length > 0 || lineFilterOpen ? 'filter-active' : ''
+              }`}
+              onClick={() => setLineFilterOpen((o) => !o)}
+              aria-expanded={lineFilterOpen}
+              title={
+                activeLineFilter.length > 0
+                  ? `Filtering ${activeLineFilter.join(', ')} — tap to edit`
+                  : 'Filter subway & PATH lines'
+              }
+              aria-label="Filter subway and PATH lines"
+            >
+              <Filter size={18} />
+              {activeLineFilter.length > 0 && (
+                <span className="map-fab-badge">{activeLineFilter.length}</span>
+              )}
+            </button>
+
+            <button
+              id="btn-refresh-live"
+              type="button"
+              className={`map-fab refresh-fab ${isRefreshing ? 'spinning' : ''} ${
+                isFeedStale ? 'stale' : ''
+              }`}
+              onClick={() => void fetchLive(true)}
+              title={
+                liveData
+                  ? `Refresh live data (updated ${
+                      updatedAgoSec !== null && updatedAgoSec < 3
+                        ? 'just now'
+                        : `${updatedAgoSec ?? 0}s ago`
+                    })`
+                  : 'Connecting to MTA…'
+              }
+              aria-label={`Refresh live data (${refreshAgeLabel})`}
+            >
+              <RefreshCw size={14} />
+              <span className="map-fab-age">{refreshAgeLabel}</span>
+            </button>
+
+            {lineFilterOpen && (
+              <div className="line-filter-popover" id="line-filter-popover">
+                <div className="section-head">
+                  <h2 className="section-label">
+                    Filter Live Map by Lines
+                    {activeLineFilter.length > 0 ? ` (${activeLineFilter.length})` : ''}
+                  </h2>
+                  <div className="line-filter-popover-actions">
+                    {activeLineFilter.length > 0 && (
+                      <button
+                        id="btn-clear-line-filter"
+                        type="button"
+                        className="section-action"
+                        onClick={() => setActiveLineFilter([])}
+                      >
+                        Show all
+                      </button>
+                    )}
+                    <button
+                      id="btn-close-line-filter"
+                      type="button"
+                      className="section-action"
+                      onClick={() => setLineFilterOpen(false)}
+                    >
+                      Done
+                    </button>
+                  </div>
+                </div>
+                <div className="line-filter-grid" role="group" aria-label="Filter subway lines">
+                  {FILTER_ROUTES.map((rid) => {
+                    const selected = activeLineFilter.includes(rid);
+                    const dimmed = activeLineFilter.length > 0 && !selected;
+                    return (
+                      <button
+                        key={rid}
+                        type="button"
+                        className={`line-chip-bullet ${selected ? 'selected' : ''} ${
+                          dimmed ? 'dimmed' : ''
+                        }`}
+                        onClick={() => handleToggleLineFilter(rid)}
+                        aria-pressed={selected}
+                        title={`Toggle ${rid === 'GS' ? 'Shuttle' : rid} line filter`}
+                      >
+                        <RouteBullet routeId={rid} size="md" />
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
         )}
       </header>
 
-      {/* Map Floating Action Controls (Bottom-Right Stack: Refresh+Age, Filter, Locate, Reorient North) */}
+      {/* Map Floating Action Controls (Bottom-Right Stack: Locate, Reorient North) */}
       {activeView === 'map' && (
         <div
           className={`map-fab-stack ${
             isMobileViewport && activeNavigation && navMapPreview ? 'above-nav-bar' : ''
           }`}
         >
-          {lineFilterOpen && (
-            <div className="line-filter-popover fab-popover" id="line-filter-popover">
-              <div className="section-head">
-                <h2 className="section-label">
-                  Filter Live Map by Lines
-                  {activeLineFilter.length > 0 ? ` (${activeLineFilter.length})` : ''}
-                </h2>
-                <div className="line-filter-popover-actions">
-                  {activeLineFilter.length > 0 && (
-                    <button
-                      id="btn-clear-line-filter"
-                      type="button"
-                      className="section-action"
-                      onClick={() => setActiveLineFilter([])}
-                    >
-                      Show all
-                    </button>
-                  )}
-                  <button
-                    id="btn-close-line-filter"
-                    type="button"
-                    className="section-action"
-                    onClick={() => setLineFilterOpen(false)}
-                  >
-                    Done
-                  </button>
-                </div>
-              </div>
-              <div className="line-filter-grid" role="group" aria-label="Filter subway lines">
-                {FILTER_ROUTES.map((rid) => {
-                  const selected = activeLineFilter.includes(rid);
-                  const dimmed = activeLineFilter.length > 0 && !selected;
-                  return (
-                    <button
-                      key={rid}
-                      type="button"
-                      className={`line-chip-bullet ${selected ? 'selected' : ''} ${
-                        dimmed ? 'dimmed' : ''
-                      }`}
-                      onClick={() => handleToggleLineFilter(rid)}
-                      aria-pressed={selected}
-                      title={`Toggle ${rid === 'GS' ? 'Shuttle' : rid} line filter`}
-                    >
-                      <RouteBullet routeId={rid} size="md" />
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
-          <button
-            id="btn-refresh-live"
-            type="button"
-            className={`map-fab refresh-fab ${isRefreshing ? 'spinning' : ''} ${
-              isFeedStale ? 'stale' : ''
-            }`}
-            onClick={() => void fetchLive(true)}
-            title={
-              liveData
-                ? `Refresh live data (updated ${
-                    updatedAgoSec !== null && updatedAgoSec < 3
-                      ? 'just now'
-                      : `${updatedAgoSec ?? 0}s ago`
-                  })`
-                : 'Connecting to MTA…'
-            }
-            aria-label={`Refresh live data (${refreshAgeLabel})`}
-          >
-            <RefreshCw size={14} />
-            <span className="map-fab-age">{refreshAgeLabel}</span>
-          </button>
-
-          <button
-            id="btn-line-filter"
-            type="button"
-            className={`map-fab filter-fab ${
-              activeLineFilter.length > 0 || lineFilterOpen ? 'filter-active' : ''
-            }`}
-            onClick={() => setLineFilterOpen((o) => !o)}
-            aria-expanded={lineFilterOpen}
-            title={
-              activeLineFilter.length > 0
-                ? `Filtering ${activeLineFilter.join(', ')} — tap to edit`
-                : 'Filter subway & PATH lines'
-            }
-            aria-label="Filter subway and PATH lines"
-          >
-            <Filter size={18} />
-            {activeLineFilter.length > 0 && (
-              <span className="map-fab-badge">{activeLineFilter.length}</span>
-            )}
-          </button>
-
           <button
             id="btn-locate-me"
             type="button"

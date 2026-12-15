@@ -153,7 +153,7 @@ button {
   top: 14px;
   left: 14px;
   right: 14px;
-  z-index: 30;
+  z-index: 45;
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
@@ -309,11 +309,17 @@ button {
   align-items: center;
   gap: 8px;
   position: relative;
+  flex-shrink: 0;
+}
+
+.map-controls-row .map-fab {
+  width: 46px;
+  height: 46px;
 }
 
 .map-search-wrap {
   position: relative;
-  width: 248px;
+  width: 280px;
 }
 
 .map-search-input {
@@ -1627,6 +1633,14 @@ button.arrival-row.clickable:hover .arrival-chevron {
     left: 10px;
     right: 10px;
     gap: 8px;
+    align-items: center;
+    z-index: 30;
+  }
+
+  .top-nav-left {
+    flex: 1;
+    min-width: 0;
+    flex-wrap: nowrap;
   }
 
   .brand-pill {
@@ -1639,7 +1653,32 @@ button.arrival-row.clickable:hover .arrival-chevron {
   }
 
   .map-search-wrap {
-    display: none;
+    display: block;
+    flex: 1;
+    width: 100%;
+    min-width: 0;
+  }
+
+  .map-search-input {
+    height: 42px;
+    font-size: 13.5px;
+    padding: 0 32px 0 36px;
+  }
+
+  .map-search-dropdown {
+    left: 0;
+    right: auto;
+    width: calc(100vw - 20px);
+    min-width: 0;
+  }
+
+  .map-controls-row {
+    gap: 6px;
+  }
+
+  .map-controls-row .map-fab {
+    width: 42px;
+    height: 42px;
   }
 
   .filter-toggle-btn {
@@ -1653,12 +1692,11 @@ button.arrival-row.clickable:hover .arrival-chevron {
     height: 42px;
   }
 
-  .line-filter-popover,
-  .line-filter-popover.fab-popover {
-    top: auto;
+  .line-filter-popover {
+    top: calc(100% + 10px);
     right: 0;
-    bottom: calc(100% + 10px);
-    width: calc(100vw - 24px);
+    bottom: auto;
+    width: calc(100vw - 20px);
   }
 
   .map-fab-stack {
