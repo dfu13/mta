@@ -747,20 +747,6 @@ export function SubwayMap({
 
       // 3. PATH 4-color dotted track lines
       map.addLayer({
-        id: 'path-lines-casing',
-        type: 'line',
-        source: 'subway-lines',
-        filter: ['==', ['get', 'system'], 'PATH'],
-        layout: { 'line-join': 'round', 'line-cap': 'butt' },
-        paint: {
-          'line-color': '#ffffff',
-          'line-width': ['interpolate', ['linear'], ['zoom'], 10, 3.8, 13, 5.4, 16, 7.2],
-          'line-offset': offsetExpr,
-          'line-opacity': ['case', ['==', ['get', 'matchesFilter'], 1], 0.85, 0.12],
-        },
-      });
-
-      map.addLayer({
         id: 'path-lines-stroke',
         type: 'line',
         source: 'subway-lines',
