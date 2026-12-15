@@ -766,15 +766,16 @@ export function findItineraries(
       for (const xferId of xferIds) {
         const reachList = destReach.get(xferId);
         if (!reachList) continue;
-        const isOut = xferId !== mid.stationId;
-        const fixedOutXfer = isOut
+        const isCrossStation = xferId !== mid.stationId;
+        const isOut = isCrossStation && !midStation?.inSystemTransfers?.includes(xferId);
+        const fixedCrossXfer = isCrossStation
           ? getTransferSeconds(midStation, stationById.get(xferId), transferWalkSec)
           : null;
         const matched = findBestConnectingLeg(
           reachList,
           mid.arrTime,
           mid.parentStopId,
-          fixedOutXfer,
+          fixedCrossXfer,
           stopsById,
           ref1.tripIdx
         );
@@ -824,11 +825,12 @@ export function findItineraries(
         : [mid1.stationId];
 
       for (const x1 of xfer1Ids) {
-        const isOut1 = x1 !== mid1.stationId;
-        const fixedOutXfer1 = isOut1
+        const isCross1 = x1 !== mid1.stationId;
+        const isOut1 = isCross1 && !mid1Station?.inSystemTransfers?.includes(x1);
+        const fixedCrossXfer1 = isCross1
           ? getTransferSeconds(mid1Station, stationById.get(x1), transferWalkSec)
           : null;
-        const minPossibleBoard2 = mid1.arrTime + (fixedOutXfer1 ?? MIN_IN_STATION_TRANSFER_SEC);
+        const minPossibleBoard2 = mid1.arrTime + (fixedCrossXfer1 ?? MIN_IN_STATION_TRANSFER_SEC);
         const leg2Refs = index.byStation.get(x1);
         if (!leg2Refs) continue;
 
@@ -838,8 +840,8 @@ export function findItineraries(
           if (ref2.depTime > minPossibleBoard2 + MAX_TRANSFER_WAIT_SEC) break;
           if (ref2.tripIdx === ref1.tripIdx) continue;
           const xferSec1 =
-            fixedOutXfer1 !== null
-              ? fixedOutXfer1
+            fixedCrossXfer1 !== null
+              ? fixedCrossXfer1
               : getInComplexTransferSeconds(mid1.parentStopId, ref2.parentStopId, stopsById);
           if (ref2.depTime < mid1.arrTime + xferSec1) continue;
           if (++checkedLeg2 > 10) break;
@@ -857,15 +859,16 @@ export function findItineraries(
             for (const x2 of xfer2Ids) {
               const reachList = destReach.get(x2);
               if (!reachList) continue;
-              const isOut2 = x2 !== mid2.stationId;
-              const fixedOutXfer2 = isOut2
+              const isCross2 = x2 !== mid2.stationId;
+              const isOut2 = isCross2 && !mid2Station?.inSystemTransfers?.includes(x2);
+              const fixedCrossXfer2 = isCross2
                 ? getTransferSeconds(mid2Station, stationById.get(x2), transferWalkSec)
                 : null;
               const matched3 = findBestConnectingLeg(
                 reachList,
                 mid2.arrTime,
                 mid2.parentStopId,
-                fixedOutXfer2,
+                fixedCrossXfer2,
                 stopsById,
                 ref1.tripIdx,
                 ref2.tripIdx

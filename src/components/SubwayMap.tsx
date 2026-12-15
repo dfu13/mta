@@ -375,11 +375,14 @@ function buildActiveRouteGeoJson(
             walkPaths?.transfers[i]?.coords && walkPaths.transfers[i].coords.length >= 2
               ? walkPaths.transfers[i].coords
               : [endPt, nextStartPt];
+          const isFreeUndergroundXfer =
+            leg.toStationId === nextBuilt.leg.fromStationId ||
+            Boolean(stationMap.get(leg.toStationId)?.inSystemTransfers?.includes(nextBuilt.leg.fromStationId));
           lineFeatures.push({
             type: 'Feature',
             properties: {
               kind: 'walk',
-              color: leg.toStationId === nextBuilt.leg.fromStationId ? '#475569' : '#0062CF',
+              color: isFreeUndergroundXfer ? '#475569' : '#0062CF',
             },
             geometry: { type: 'LineString', coordinates: xferCoords },
           });
@@ -553,6 +556,10 @@ export function SubwayMap({
         }
       }
 
+      map.addSource('transfer-connectors', {
+        type: 'geojson',
+        data: { type: 'FeatureCollection', features: [] },
+      });
       map.addSource('station-areas', {
         type: 'geojson',
         data: { type: 'FeatureCollection', features: [] },
@@ -580,6 +587,21 @@ export function SubwayMap({
       map.addSource('nav-route-waypoints', {
         type: 'geojson',
         data: { type: 'FeatureCollection', features: [] },
+      });
+
+      // 0. Subtle underground walkway bridge linking split free-transfer stations (e.g. Port Authority <-> Times Sq)
+      map.addLayer({
+        id: 'station-transfer-connectors',
+        type: 'line',
+        source: 'transfer-connectors',
+        minzoom: 13.0,
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
+        paint: {
+          'line-color': '#4B5563',
+          'line-width': ['interpolate', ['linear'], ['zoom'], 13.0, 2.2, 14.5, 3.2, 16, 4.4],
+          'line-dasharray': [1.6, 1.4],
+          'line-opacity': ['interpolate', ['linear'], ['zoom'], 13.0, 0, 14.2, 0.58, 16, 0.68],
+        },
       });
 
       // 1. Accurate OSM station-area footprints (fade in as MTA/PATH logos fade out, zoom 13.0 -> 14.2)
@@ -1333,6 +1355,13 @@ export function SubwayMap({
       | undefined;
     if (entSrc) {
       entSrc.setData(buildEntrancesGeoJson(staticData, activeLineFilter));
+    }
+
+    const connSrc = mapRef.current.getSource('transfer-connectors') as
+      | maplibregl.GeoJSONSource
+      | undefined;
+    if (connSrc) {
+      connSrc.setData(staticData.connectors ?? { type: 'FeatureCollection', features: [] });
     }
   }, [mapReady, staticData, activeLineFilter]);
 

@@ -173,22 +173,19 @@ ROUTE_ORDER = [
 ROUTE_RANK = {r: i for i, r in enumerate(ROUTE_ORDER)}
 
 COMPLEX_NAME_OVERRIDES = {
-    frozenset(['127', '725', '902', 'A27', 'R16']): 'Times Sq-42 St / Port Authority',
-    frozenset(['132', 'D19', 'L02']): '14 St / 6 Av',
+    frozenset(['127', '725', '902', 'R16']): 'Times Sq-42 St',
+    frozenset(['A27']): '42 St-Port Authority',
+    frozenset(['D19', 'L02']): '14 St / 6 Av',
     frozenset(['A31', 'L01']): '14 St / 8 Av',
-    frozenset(['228', 'A36', 'E01', 'R25']): 'Chambers St / WTC / Park Pl',
+    frozenset(['228', 'A36', 'E01']): 'Chambers St / WTC / Park Pl',
     frozenset(['629', 'R11']): 'Lexington Av/59 St',
-    frozenset(['630', 'F11']): 'Lexington Av/53 St / 51 St',
     frozenset(['637', 'D21']): 'Broadway-Lafayette / Bleecker St',
     frozenset(['640', 'M21']): 'Brooklyn Bridge-City Hall / Chambers St',
     frozenset(['710', 'G14']): 'Jackson Hts-Roosevelt Av / 74 St',
     frozenset(['719', 'F09', 'G22']): 'Court Sq',
-    frozenset(['724', 'D16']): '42 St-Bryant Pk / 5 Av',
     frozenset(['112', 'A09']): '168 St-Washington Hts',
-    frozenset(['232', '423', 'R28']): 'Borough Hall / Court St',
+    frozenset(['232', '423']): 'Borough Hall',
     frozenset(['239', 'S04']): 'Franklin Av / Botanic Garden',
-    frozenset(['G29', 'L10']): 'Metropolitan Av / Lorimer St',
-    frozenset(['B16', 'N04']): '62 St / New Utrecht Av',
 }
 
 # 1. Load routes
@@ -294,7 +291,10 @@ with open(f'{GTFS_DIR}/transfers.txt') as f:
             in_system_adj[b].add(a)
             dist = haversine_m(parents[a]['lat'], parents[a]['lon'], parents[b]['lat'], parents[b]['lon'])
             same_name = parents[a]['name'].lower().strip() == parents[b]['name'].lower().strip()
-            if same_name or dist <= 450:
+            # Merge stops that share the same station name & footprint (<=310m) or tightly
+            # co-located platforms (<=165m), while keeping long-walk distinct stations
+            # (e.g. Times Sq <-> Port Authority, 14 St 1/2/3 <-> 14 St/6 Av) separate & linked.
+            if (same_name and dist <= 310) or (not same_name and dist <= 165):
                 merge_adj[a].add(b)
                 merge_adj[b].add(a)
 
@@ -707,10 +707,10 @@ if os.path.exists(f'{PATH_GTFS_DIR}/stops.txt') and os.path.exists(f'{PATH_GTFS_
         '26727': ('PATH_EXP', 'Exchange Place (PATH)', 'Jersey City, NJ', [], ['PATH_RED', 'PATH_GRN'], 'p_4496'),
         '26732': ('PATH_NEW', 'Newport (PATH)', 'Jersey City, NJ', [], ['PATH_GRN', 'PATH_YEL'], 'p_4498'),
         '26730': ('PATH_HOB', 'Hoboken (PATH)', 'Hoboken, NJ', [], ['PATH_GRN', 'PATH_BLU'], 'p_4498'),
-        '26734': ('PATH_WTC', 'World Trade Center (PATH)', 'Manhattan', ['138', '228', '229'], ['PATH_RED', 'PATH_GRN'], 'p_4496'),
+        '26734': ('PATH_WTC', 'World Trade Center (PATH)', 'Manhattan', ['138', '228', '229', 'R25'], ['PATH_RED', 'PATH_GRN'], 'p_4496'),
         '26726': ('PATH_CHR', 'Christopher St (PATH)', 'Manhattan', ['133'], ['PATH_BLU', 'PATH_YEL'], 'p_4498'),
         '26725': ('PATH_09S', '9th St (PATH)', 'Manhattan', ['A32'], ['PATH_BLU', 'PATH_YEL'], 'p_4498'),
-        '26722': ('PATH_14S', '14th St (PATH)', 'Manhattan', ['132'], ['PATH_BLU', 'PATH_YEL'], 'p_4498'),
+        '26722': ('PATH_14S', '14th St (PATH)', 'Manhattan', ['D19'], ['PATH_BLU', 'PATH_YEL'], 'p_4498'),
         '26723': ('PATH_23S', '23rd St (PATH)', 'Manhattan', ['D18'], ['PATH_BLU', 'PATH_YEL'], 'p_4498'),
         '26724': ('PATH_33S', '33rd St (PATH)', 'Manhattan', ['D17', '128'], ['PATH_BLU', 'PATH_YEL'], 'p_4498'),
     }
@@ -1264,25 +1264,9 @@ def build_station_area_polygons(stations_list, st_by_id, segs_map, ent_by_parent
         if dx1 * dx1 + dy1 * dy1 > 1e-14:
             stop_angles[v].append(math.atan2(dy1, dx1))
 
-    # Group any stations linked by inSystemTransfers
-    comp_visited = set()
-    station_components = []
-    for st in stations_list:
-        sid = st['id']
-        if sid in comp_visited:
-            continue
-        comp = []
-        q = [sid]
-        comp_visited.add(sid)
-        while q:
-            cur = q.pop()
-            comp.append(cur)
-            for nb in st_by_id[cur].get('inSystemTransfers', []):
-                if nb in st_by_id and nb not in comp_visited:
-                    comp_visited.add(nb)
-                    q.append(nb)
-        comp.sort()
-        station_components.append(comp)
+    # Keep every distinct Station as its own clickable OSM area footprint so
+    # long-walk free transfers (e.g. Times Sq <-> Port Authority) remain separately clickable.
+    station_components = [[st['id']] for st in stations_list]
 
     # Map each parent stop to its component index and system ('PATH' or 'MTA')
     pid_to_comp = {}
@@ -1623,6 +1607,57 @@ station_area_features = build_station_area_polygons(
     stations, station_by_id, curved_segments, entrances_by_parent
 )
 
+# Build clean underground walkway bridge connectors between distinct stations linked by free in-system transfers
+def build_in_system_transfer_connectors(stations_list, st_by_id, area_feats):
+    from shapely.geometry import Point, shape
+    from shapely.ops import nearest_points
+
+    area_by_sid = {
+        f['properties']['stationId']: shape(f['geometry'])
+        for f in area_feats
+    }
+    seen_pairs = set()
+    connectors = []
+    for st in stations_list:
+        a = st['id']
+        for b in st.get('inSystemTransfers', []):
+            if b not in st_by_id or a == b:
+                continue
+            pair = tuple(sorted((a, b)))
+            if pair in seen_pairs:
+                continue
+            seen_pairs.add(pair)
+            ga = area_by_sid.get(a) or Point(st['lon'], st['lat'])
+            gb = area_by_sid.get(b) or Point(st_by_id[b]['lon'], st_by_id[b]['lat'])
+            pa, pb = nearest_points(ga, gb)
+            # Connect closest points on the two footprints (or centroids if they already touch)
+            if haversine_m(pa.y, pa.x, pb.y, pb.x) < 12.0:
+                sa, sb = st_by_id[a], st_by_id[b]
+                coords = [[sa['lon'], sa['lat']], [sb['lon'], sb['lat']]]
+            else:
+                coords = [
+                    [round(pa.x, 6), round(pa.y, 6)],
+                    [round(pb.x, 6), round(pb.y, 6)],
+                ]
+            connectors.append({
+                'type': 'Feature',
+                'properties': {
+                    'fromStationId': a,
+                    'toStationId': b,
+                    'kind': 'in_system_transfer',
+                },
+                'geometry': {
+                    'type': 'LineString',
+                    'coordinates': coords,
+                },
+            })
+    print(f"In-system underground transfer connectors: {len(connectors)} pairs")
+    return connectors
+
+in_system_transfer_connectors = build_in_system_transfer_connectors(
+    stations, station_by_id, station_area_features
+)
+
 out = {
     'routes': routes,
     'stations': stations,
@@ -1630,7 +1665,7 @@ out = {
     'segments': curved_segments,
     'connectors': {
         'type': 'FeatureCollection',
-        'features': transfer_connectors,
+        'features': in_system_transfer_connectors,
     },
     'stationAreas': {
         'type': 'FeatureCollection',
