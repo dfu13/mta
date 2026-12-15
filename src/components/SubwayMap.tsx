@@ -6,6 +6,8 @@ import type { ActiveNavWalkPaths } from '../services/walkingClient';
 import type { DestinationOption } from '../utils/destinations';
 import {
   createHeadingArrowSprite,
+  createMtaLogoSprite,
+  createPathLogoSprite,
   createSubwayEntranceSprite,
   createTrainSprite,
   interpolateTrainPose,
@@ -53,6 +55,11 @@ interface SubwayMapProps {
 
 const NYC_CENTER: [number, number] = [-73.9845, 40.742];
 
+// Nudge stacked 23rd St (PATH) logo slightly beside 23 St (MTA) when zoomed out
+const STACKED_PATH_OFFSETS: Record<string, [number, number]> = {
+  PATH_23S: [26, 12],
+};
+
 function escapeHtml(raw: string): string {
   return raw
     .replace(/&/g, '&amp;')
@@ -86,6 +93,7 @@ function buildStationsGeoJson(
           isFav: favoriteIds.has(st.id) ? 1 : 0,
           isSelected: selectedStationId === st.id ? 1 : 0,
           matchesFilter: matches ? 1 : 0,
+          iconOffset: isPath ? STACKED_PATH_OFFSETS[st.id] ?? [0, 0] : ([0, 0] as [number, number]),
         },
         geometry: {
           type: 'Point' as const,
@@ -530,6 +538,14 @@ export function SubwayMap({
       if (!map.hasImage('train-arrow')) {
         map.addImage('train-arrow', createHeadingArrowSprite(), { pixelRatio: 2 });
       }
+      for (const variant of ['default', 'fav', 'selected'] as const) {
+        if (!map.hasImage(`mta-logo-${variant}`)) {
+          map.addImage(`mta-logo-${variant}`, createMtaLogoSprite(variant), { pixelRatio: 2 });
+        }
+        if (!map.hasImage(`path-logo-${variant}`)) {
+          map.addImage(`path-logo-${variant}`, createPathLogoSprite(variant), { pixelRatio: 2 });
+        }
+      }
       for (const kind of ['entry', 'elevator', 'exit'] as const) {
         const key = `entrance-${kind}`;
         if (!map.hasImage(key)) {
@@ -566,11 +582,12 @@ export function SubwayMap({
         data: { type: 'FeatureCollection', features: [] },
       });
 
-      // 1. Smooth wide grey station-area footprints (CLICKABLE station target at all zooms)
+      // 1. Accurate OSM station-area footprints (fade in as MTA/PATH logos fade out, zoom 13.0 -> 14.2)
       map.addLayer({
         id: 'station-areas-fill',
         type: 'fill',
         source: 'station-areas',
+        minzoom: 13.0,
         paint: {
           'fill-color': [
             'case',
@@ -584,10 +601,10 @@ export function SubwayMap({
             'interpolate',
             ['linear'],
             ['zoom'],
-            10.5,
-            ['case', ['==', ['get', 'matchesFilter'], 0], 0.04, 0.17],
-            13,
-            ['case', ['==', ['get', 'matchesFilter'], 0], 0.05, ['==', ['get', 'isSelected'], 1], 0.25, 0.2],
+            13.0,
+            0,
+            14.2,
+            ['case', ['==', ['get', 'matchesFilter'], 0], 0.05, ['==', ['get', 'isSelected'], 1], 0.26, 0.2],
             16,
             ['case', ['==', ['get', 'matchesFilter'], 0], 0.06, ['==', ['get', 'isSelected'], 1], 0.28, 0.22],
           ],
@@ -599,6 +616,7 @@ export function SubwayMap({
         id: 'station-areas-outline-mta',
         type: 'line',
         source: 'station-areas',
+        minzoom: 13.0,
         filter: ['!=', ['get', 'isPath'], 1],
         layout: { 'line-join': 'round', 'line-cap': 'round' },
         paint: {
@@ -614,10 +632,10 @@ export function SubwayMap({
             'interpolate',
             ['linear'],
             ['zoom'],
-            10.5,
-            ['case', ['==', ['get', 'isSelected'], 1], 1.6, 1.0],
-            13.5,
-            ['case', ['==', ['get', 'isSelected'], 1], 2.4, 1.6],
+            13.0,
+            ['case', ['==', ['get', 'isSelected'], 1], 2.0, 1.4],
+            14.5,
+            ['case', ['==', ['get', 'isSelected'], 1], 2.5, 1.75],
             16,
             ['case', ['==', ['get', 'isSelected'], 1], 3.0, 2.1],
           ],
@@ -625,12 +643,12 @@ export function SubwayMap({
             'interpolate',
             ['linear'],
             ['zoom'],
-            10.5,
-            ['case', ['==', ['get', 'matchesFilter'], 0], 0.08, 0.44],
-            13.5,
-            ['case', ['==', ['get', 'matchesFilter'], 0], 0.1, ['==', ['get', 'isSelected'], 1], 0.9, 0.6],
+            13.0,
+            0,
+            14.2,
+            ['case', ['==', ['get', 'matchesFilter'], 0], 0.1, ['==', ['get', 'isSelected'], 1], 0.9, 0.62],
             16,
-            ['case', ['==', ['get', 'matchesFilter'], 0], 0.12, ['==', ['get', 'isSelected'], 1], 0.92, 0.66],
+            ['case', ['==', ['get', 'matchesFilter'], 0], 0.12, ['==', ['get', 'isSelected'], 1], 0.92, 0.68],
           ],
         },
       });
@@ -640,6 +658,7 @@ export function SubwayMap({
         id: 'station-areas-outline-path',
         type: 'line',
         source: 'station-areas',
+        minzoom: 13.0,
         filter: ['==', ['get', 'isPath'], 1],
         layout: { 'line-join': 'round', 'line-cap': 'round' },
         paint: {
@@ -655,10 +674,10 @@ export function SubwayMap({
             'interpolate',
             ['linear'],
             ['zoom'],
-            10.5,
-            ['case', ['==', ['get', 'isSelected'], 1], 1.8, 1.25],
-            13.5,
-            ['case', ['==', ['get', 'isSelected'], 1], 2.6, 1.9],
+            13.0,
+            ['case', ['==', ['get', 'isSelected'], 1], 2.2, 1.6],
+            14.5,
+            ['case', ['==', ['get', 'isSelected'], 1], 2.7, 2.0],
             16,
             ['case', ['==', ['get', 'isSelected'], 1], 3.2, 2.4],
           ],
@@ -667,12 +686,12 @@ export function SubwayMap({
             'interpolate',
             ['linear'],
             ['zoom'],
-            10.5,
-            ['case', ['==', ['get', 'matchesFilter'], 0], 0.1, 0.64],
-            13.5,
-            ['case', ['==', ['get', 'matchesFilter'], 0], 0.12, ['==', ['get', 'isSelected'], 1], 0.95, 0.78],
+            13.0,
+            0,
+            14.2,
+            ['case', ['==', ['get', 'matchesFilter'], 0], 0.12, ['==', ['get', 'isSelected'], 1], 0.95, 0.8],
             16,
-            ['case', ['==', ['get', 'matchesFilter'], 0], 0.14, ['==', ['get', 'isSelected'], 1], 0.98, 0.84],
+            ['case', ['==', ['get', 'matchesFilter'], 0], 0.14, ['==', ['get', 'isSelected'], 1], 0.98, 0.85],
           ],
         },
       });
@@ -859,6 +878,72 @@ export function SubwayMap({
         },
       });
 
+      // 4c. MTA & PATH station logos (visible when zoomed out; fade out as station areas fade in, zoom 13.0 -> 14.2)
+      map.addLayer({
+        id: 'mta-station-logos',
+        type: 'symbol',
+        source: 'subway-stations',
+        maxzoom: 14.3,
+        filter: ['!=', ['get', 'isPath'], 1],
+        layout: {
+          'icon-image': [
+            'case',
+            ['==', ['get', 'isSelected'], 1],
+            'mta-logo-selected',
+            ['==', ['get', 'isFav'], 1],
+            'mta-logo-fav',
+            'mta-logo-default',
+          ],
+          'icon-size': ['interpolate', ['linear'], ['zoom'], 10, 0.5, 12.2, 0.68, 13.8, 0.78],
+          'icon-allow-overlap': true,
+          'icon-ignore-placement': true,
+        },
+        paint: {
+          'icon-opacity': [
+            'interpolate',
+            ['linear'],
+            ['zoom'],
+            13.0,
+            ['case', ['==', ['get', 'matchesFilter'], 1], 0.9, 0.22],
+            14.2,
+            0,
+          ],
+        },
+      });
+
+      map.addLayer({
+        id: 'path-station-logos',
+        type: 'symbol',
+        source: 'subway-stations',
+        maxzoom: 14.3,
+        filter: ['==', ['get', 'isPath'], 1],
+        layout: {
+          'icon-image': [
+            'case',
+            ['==', ['get', 'isSelected'], 1],
+            'path-logo-selected',
+            ['==', ['get', 'isFav'], 1],
+            'path-logo-fav',
+            'path-logo-default',
+          ],
+          'icon-size': ['interpolate', ['linear'], ['zoom'], 10, 0.5, 12.2, 0.68, 13.8, 0.78],
+          'icon-offset': ['get', 'iconOffset'],
+          'icon-allow-overlap': true,
+          'icon-ignore-placement': true,
+        },
+        paint: {
+          'icon-opacity': [
+            'interpolate',
+            ['linear'],
+            ['zoom'],
+            13.0,
+            ['case', ['==', ['get', 'matchesFilter'], 1], 0.92, 0.22],
+            14.2,
+            0,
+          ],
+        },
+      });
+
       // 5. Live trains
       map.addLayer({
         id: 'live-trains-arrows',
@@ -896,7 +981,7 @@ export function SubwayMap({
           'text-field': ['get', 'name'],
           'text-font': ['Noto Sans Regular'],
           'text-size': ['interpolate', ['linear'], ['zoom'], 11.5, 10.5, 14, 12.5],
-          'text-offset': [0, 0.75],
+          'text-offset': [0, 0.95],
           'text-anchor': 'top',
           'text-max-width': 12,
           'text-optional': true,
@@ -942,7 +1027,14 @@ export function SubwayMap({
         return best;
       };
 
-      // Hover handler: live trains > subway entrance tooltip > clickable grey station areas (logos are visual only)
+      const formatStationRoutes = (raw: string) =>
+        raw
+          .replace(/PATH_[A-Z_]+/g, 'PATH')
+          .split(' ')
+          .filter((v, i, arr) => v && arr.indexOf(v) === i)
+          .join(' ');
+
+      // Hover handler: live trains > subway entrances > station logos (zoomed out) / station areas (zoomed in)
       map.on('mousemove', (e) => {
         const trainHits = map.queryRenderedFeatures(e.point, {
           layers: ['live-trains-bullets'],
@@ -971,9 +1063,11 @@ export function SubwayMap({
           return;
         }
 
-        const areaHits = map.queryRenderedFeatures(e.point, {
-          layers: ['station-areas-fill'],
-        });
+        const zoom = map.getZoom();
+        const areaHits =
+          zoom >= 13.2
+            ? map.queryRenderedFeatures(e.point, { layers: ['station-areas-fill'] })
+            : [];
 
         const entranceHits = map.queryRenderedFeatures(e.point, {
           layers: ['subway-entrances'],
@@ -998,15 +1092,38 @@ export function SubwayMap({
           return;
         }
 
+        const logoHits =
+          zoom < 14.1
+            ? map.queryRenderedFeatures(e.point, {
+                layers: ['path-station-logos', 'mta-station-logos'],
+              })
+            : [];
+        if (logoHits.length > 0) {
+          map.getCanvas().style.cursor = 'pointer';
+          const feat = logoHits[0];
+          const name = String(feat.properties?.name || '');
+          const routesStr = formatStationRoutes(String(feat.properties?.routesStr || ''));
+          const coords =
+            feat.geometry.type === 'Point'
+              ? (feat.geometry.coordinates as [number, number])
+              : ([e.lngLat.lng, e.lngLat.lat] as [number, number]);
+          hoverPopup
+            .setLngLat(coords)
+            .setHTML(
+              `<div style="font-family:'Plus Jakarta Sans',sans-serif;padding:2px 4px;">
+                <div style="font-weight:700;font-size:12.5px;color:#111318;">${escapeHtml(name)}</div>
+                <div style="font-size:11px;color:#5a616e;margin-top:2px;">Lines: ${escapeHtml(routesStr)}</div>
+              </div>`
+            )
+            .addTo(map);
+          return;
+        }
+
         if (areaHits.length > 0) {
           map.getCanvas().style.cursor = 'pointer';
           const feat = pickClosestArea(areaHits, e.lngLat);
           const name = String(feat.properties?.name || '');
-          const routesStr = String(feat.properties?.routesStr || '')
-            .replace(/PATH_[A-Z_]+/g, 'PATH')
-            .split(' ')
-            .filter((v, i, arr) => arr.indexOf(v) === i)
-            .join(' ');
+          const routesStr = formatStationRoutes(String(feat.properties?.routesStr || ''));
           hoverPopup
             .setLngLat(e.lngLat)
             .setHTML(
@@ -1028,7 +1145,7 @@ export function SubwayMap({
         hoverPopup.remove();
       });
 
-      // Click handler: live trains and grey station areas are clickable; MTA/PATH logos are purely visual
+      // Click handler: live trains > station logos (zoomed out) / OSM station areas (zoomed in)
       map.on('click', (e) => {
         if (Date.now() < suppressClickUntilRef.current) return;
 
@@ -1044,31 +1161,33 @@ export function SubwayMap({
           }
         }
 
-        const areaHits = map.queryRenderedFeatures(e.point, {
-          layers: ['station-areas-fill'],
-        });
-        if (areaHits.length > 0) {
-          const best = pickClosestArea(areaHits, e.lngLat);
-          const stationId = String(best.properties?.stationId || '');
-          if (stationId) {
-            onSelectTrainRef.current(null);
-            onSelectStationRef.current(stationId);
-            return;
-          }
-        }
+        const zoom = map.getZoom();
 
-        // Gentle +-5px touch tolerance for tapping small station areas when zoomed out
-        if (map.getZoom() < 13.2) {
-          const pad = 5;
-          const nearAreas = map.queryRenderedFeatures(
+        if (zoom < 14.1) {
+          const pad = zoom < 13.0 ? 4 : 2;
+          const logoHits = map.queryRenderedFeatures(
             [
               [e.point.x - pad, e.point.y - pad],
               [e.point.x + pad, e.point.y + pad],
             ],
-            { layers: ['station-areas-fill'] }
+            { layers: ['path-station-logos', 'mta-station-logos'] }
           );
-          if (nearAreas.length > 0) {
-            const best = pickClosestArea(nearAreas, e.lngLat);
+          if (logoHits.length > 0) {
+            const stationId = String(logoHits[0].properties?.id || '');
+            if (stationId) {
+              onSelectTrainRef.current(null);
+              onSelectStationRef.current(stationId);
+              return;
+            }
+          }
+        }
+
+        if (zoom >= 13.2) {
+          const areaHits = map.queryRenderedFeatures(e.point, {
+            layers: ['station-areas-fill'],
+          });
+          if (areaHits.length > 0) {
+            const best = pickClosestArea(areaHits, e.lngLat);
             const stationId = String(best.properties?.stationId || '');
             if (stationId) {
               onSelectTrainRef.current(null);

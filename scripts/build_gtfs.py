@@ -1128,13 +1128,126 @@ with open(ENTRANCES_OUT_PATH, 'w') as f:
     json.dump({'entrances': subway_entrances}, f, separators=(',', ':'))
 print(f"Generated {ENTRANCES_OUT_PATH}: {os.path.getsize(ENTRANCES_OUT_PATH)/1024.0:.1f} KB ({len(subway_entrances)} entrances)")
 
-# 13. Build smooth, generous multi-wing grey station area footprints (Shapely union)
-#     that comfortably enclose all street-level entrances with lower-res smooth contours.
+# 13. Build accurate station area footprints from OpenStreetMap platforms, indoor
+#     mezzanines, and underground corridors (with geometric fallback when absent).
+OSM_TRANSIT_PATH = '/tmp/osm_transit.geojson'
+
+def load_osm_transit_geoms(path=OSM_TRANSIT_PATH):
+    if not os.path.exists(path):
+        print(f"Note: {path} not found; falling back to synthetic station area polygons")
+        return [], [], []
+    from shapely.geometry import shape
+
+    raw = json.load(open(path))
+    platforms = []   # (sys_kind, geom, props)
+    indoors = []     # (sys_kind, geom, props)
+    corridors = []   # (sys_kind, geom, props)
+
+    def classify_system(p):
+        net = (p.get('network') or '').lower()
+        op = (p.get('operator') or '').lower()
+        name = (p.get('name') or '').lower()
+        if 'path' in net or 'port authority' in op or op == 'path' or '(path)' in name:
+            return 'PATH'
+        if (
+            'nj transit' in net
+            or 'new jersey transit' in op
+            or 'lirr' in net
+            or 'lirr' in op
+            or 'long island rail' in op
+            or 'metro-north' in net
+            or 'metro-north' in op
+            or 'amtrak' in net
+            or 'amtrak' in op
+            or 'airtrain' in net
+            or 'airtrain' in name
+            or 'moynihan' in name
+            or 'bus terminal' in name
+        ):
+            return 'OTHER_RAIL'
+        if p.get('bus') == 'yes' or p.get('ferry') == 'yes' or p.get('light_rail') == 'yes':
+            if p.get('subway') != 'yes' and p.get('railway') != 'platform':
+                return 'OTHER'
+        if (
+            'nyc subway' in net
+            or 'new york city transit' in op
+            or 'mta' in op
+            or 'staten island' in net
+            or 'staten island' in op
+            or p.get('subway') == 'yes'
+            or p.get('station') == 'subway'
+        ):
+            return 'MTA'
+        return 'UNKNOWN'
+
+    for feat in raw.get('features', []):
+        p = feat.get('properties') or {}
+        g = feat.get('geometry') or {}
+        gt = g.get('type')
+        if gt not in ('Polygon', 'MultiPolygon', 'LineString'):
+            continue
+
+        sys_kind = classify_system(p)
+        if sys_kind in ('OTHER_RAIL', 'OTHER'):
+            continue
+
+        is_platform = p.get('railway') == 'platform' or p.get('public_transport') == 'platform'
+        is_indoor = (
+            p.get('indoor') in ('area', 'corridor', 'level')
+            and gt in ('Polygon', 'MultiPolygon')
+        )
+        is_corridor = (
+            gt == 'LineString'
+            and p.get('highway') in ('corridor', 'footway', 'steps', 'pedestrian')
+            and (
+                p.get('tunnel') == 'yes'
+                or str(p.get('layer', '')).startswith('-')
+                or p.get('indoor') in ('yes', 'corridor')
+                or p.get('highway') == 'corridor'
+            )
+        )
+
+        if not (is_platform or is_indoor or is_corridor):
+            continue
+
+        try:
+            geom = shape(g)
+        except Exception:
+            continue
+        if geom.is_empty:
+            continue
+        if not geom.is_valid:
+            geom = geom.buffer(0)
+            if geom.is_empty:
+                continue
+
+        if is_platform:
+            area_m2 = geom.area * (111320.0 ** 2) * 0.75 if gt != 'LineString' else 0.0
+            if area_m2 <= 14000.0:
+                platforms.append((sys_kind, geom, p))
+        elif is_indoor:
+            area_m2 = geom.area * (111320.0 ** 2) * 0.75
+            max_indoor = 12000.0 if sys_kind in ('MTA', 'PATH') else 3500.0
+            if 15.0 <= area_m2 <= max_indoor:
+                indoors.append((sys_kind, geom, p))
+        elif is_corridor:
+            corridors.append((sys_kind, geom, p))
+
+    print(
+        f"Loaded OSM transit geometries: {len(platforms)} platforms, "
+        f"{len(indoors)} indoor mezzanines, {len(corridors)} underground corridors"
+    )
+    return platforms, indoors, corridors
+
+
 def build_station_area_polygons(stations_list, st_by_id, segs_map, ent_by_parent):
     from shapely.geometry import LineString, Point, Polygon
-    from shapely.ops import unary_union
+    from shapely.ops import transform as shp_transform, unary_union
+    from shapely.strtree import STRtree
 
-    # Precompute track tangent angle per parent stop from curved_segments
+    osm_platforms, osm_indoors, osm_corridors = load_osm_transit_geoms()
+
+    # Precompute track tangent angle per parent stop from curved_segments (for fallback rectangles)
     stop_angles = collections.defaultdict(list)
     for key, pts in segs_map.items():
         if len(pts) < 2:
@@ -1151,7 +1264,7 @@ def build_station_area_polygons(stations_list, st_by_id, segs_map, ent_by_parent
         if dx1 * dx1 + dy1 * dy1 > 1e-14:
             stop_angles[v].append(math.atan2(dy1, dx1))
 
-    # Group any stations linked by inSystemTransfers (most are already merged into one Station)
+    # Group any stations linked by inSystemTransfers
     comp_visited = set()
     station_components = []
     for st in stations_list:
@@ -1171,32 +1284,79 @@ def build_station_area_polygons(stations_list, st_by_id, segs_map, ent_by_parent
         comp.sort()
         station_components.append(comp)
 
+    # Map each parent stop to its component index and system ('PATH' or 'MTA')
+    pid_to_comp = {}
+    pid_to_sys = {}
+    pid_list = []
+    pid_pts = []
+    for ci, comp_ids in enumerate(station_components):
+        for sid in comp_ids:
+            st = st_by_id[sid]
+            sys_kind = 'PATH' if sid.startswith('PATH_') else 'MTA'
+            for pid in st.get('stopIds', []):
+                if pid in parents and pid not in pid_to_comp:
+                    pid_to_comp[pid] = ci
+                    pid_to_sys[pid] = sys_kind
+                    pid_list.append(pid)
+                    pid_pts.append(Point(parents[pid]['lon'], parents[pid]['lat']))
+
+    pid_tree = STRtree(pid_pts) if pid_pts else None
+
+    def dist_m_ll(geom_a, geom_b):
+        # Fast approximate meter distance at NYC latitude (~40.75 N, cos=0.757)
+        c1 = geom_a.centroid
+        dx = 0.757
+        # Use shapely distance on scaled coords for accuracy
+        ga = shp_transform(lambda x, y, z=None: (x * dx * 111320.0, y * 111320.0), geom_a)
+        gb = shp_transform(lambda x, y, z=None: (x * dx * 111320.0, y * 111320.0), geom_b)
+        return ga.distance(gb)
+
+    def compat_sys(osm_sys, stop_sys):
+        if osm_sys == 'PATH':
+            return stop_sys == 'PATH'
+        if osm_sys == 'MTA':
+            return stop_sys == 'MTA'
+        return True  # UNKNOWN
+
+    # Assign each OSM platform to its single closest compatible parent stop so adjacent
+    # distinct stations (e.g. FiDi, 50 St, 34 St MTA vs 33rd St PATH) never cross-bleed.
+    platforms_by_pid = collections.defaultdict(list)
+    if pid_tree is not None:
+        for osm_sys, geom, props in osm_platforms:
+            max_m = 145.0 if osm_sys == 'PATH' else 55.0
+            deg_pad = max_m / 84000.0
+            cand_idxs = pid_tree.query(geom.buffer(deg_pad))
+            best = None
+            for idx in cand_idxs:
+                pid = pid_list[idx]
+                if not compat_sys(osm_sys, pid_to_sys[pid]):
+                    continue
+                d_m = dist_m_ll(geom, pid_pts[idx])
+                if d_m <= max_m and (best is None or d_m < best[0]):
+                    best = (d_m, pid)
+            if best is not None:
+                platforms_by_pid[best[1]].append(geom)
+
+    # Index OSM indoor mezzanines & underground corridors for spatial lookup
+    indoor_tree = STRtree([g for _, g, _ in osm_indoors]) if osm_indoors else None
+    corridor_tree = STRtree([g for _, g, _ in osm_corridors]) if osm_corridors else None
+
     def make_oriented_rect(cx, cy, angle, umin, umax, vmin, vmax):
         ca, sa = math.cos(angle), math.sin(angle)
-        corners = [
-            (umax, vmax),
-            (umin, vmax),
-            (umin, vmin),
-            (umax, vmin),
-        ]
-        pts = [(cx + u * ca - v * sa, cy + u * sa + v * ca) for u, v in corners]
-        return Polygon(pts)
-
-    # Small geographic nudge (meters: dx east, dy north) for stacked PATH_23S so both
-    # 23 St (MTA) and 23rd St (PATH) grey areas remain cleanly clickable side-by-side
-    PATH_AREA_NUDGE_M = {
-        'PATH_23S': (22.0, -11.0),
-    }
+        corners = [(umax, vmax), (umin, vmax), (umin, vmin), (umax, vmin)]
+        return Polygon([(cx + u * ca - v * sa, cy + u * sa + v * ca) for u, v in corners])
 
     area_features = []
     m_per_deg_lat = 111320.0
+    osm_matched_stations = 0
 
-    for comp_ids in station_components:
+    for ci, comp_ids in enumerate(station_components):
         comp_stations = [st_by_id[sid] for sid in comp_ids]
+        comp_sys = 'PATH' if all(sid.startswith('PATH_') for sid in comp_ids) else 'MTA'
         all_pids = []
         for st in comp_stations:
             for pid in st.get('stopIds', []):
-                if pid in parents:
+                if pid in parents and pid not in all_pids:
                     all_pids.append(pid)
         if not all_pids:
             continue
@@ -1211,100 +1371,210 @@ def build_station_area_polygons(stations_list, st_by_id, segs_map, ent_by_parent
         def to_ll(x, y):
             return [round(lon0 + x / m_per_deg_lon, 6), round(lat0 + y / m_per_deg_lat, 6)]
 
-        nudge_x, nudge_y = (0.0, 0.0)
-        if len(comp_ids) == 1 and comp_ids[0] in PATH_AREA_NUDGE_M:
-            nudge_x, nudge_y = PATH_AREA_NUDGE_M[comp_ids[0]]
+        def geom_to_m(g):
+            return shp_transform(lambda x, y, z=None: ((x - lon0) * m_per_deg_lon, (y - lat0) * m_per_deg_lat), g)
 
         shapes = []
+        platform_m_geoms = []
+        platform_ll_geoms = []
         pid_xy = {}
+        comp_ent_m = []
+        has_any_osm = False
 
-        # A. Build wider track-aligned platform bars + smooth entrance coverage for every stop
+        # A. Add real OSM platform geometries per parent stop (or fallback rectangle if unmapped)
         for pid in all_pids:
             px, py = to_m(parents[pid]['lon'], parents[pid]['lat'])
-            px += nudge_x
-            py += nudge_y
             pid_xy[pid] = (px, py)
 
-            angs = stop_angles.get(pid, [])
-            angle = None
-            if angs:
-                sx = sum(math.cos(2.0 * a) for a in angs)
-                sy = sum(math.sin(2.0 * a) for a in angs)
-                if sx * sx + sy * sy > 1e-9:
-                    angle = 0.5 * math.atan2(sy, sx)
-            if angle is None:
-                angle = math.radians(61.0)
-
-            ca, sa = math.cos(angle), math.sin(angle)
             raw_ents = ent_by_parent.get(pid, [])
             ent_local = []
             for elon, elat in raw_ents:
                 ex, ey = to_m(elon, elat)
-                ex += nudge_x
-                ey += nudge_y
-                # Include entrances up to 210m from their parent platform so long platforms & passages are covered
-                if math.hypot(ex - px, ey - py) <= 210.0:
+                if math.hypot(ex - px, ey - py) <= 185.0:
                     ent_local.append((ex, ey))
+                    comp_ent_m.append((ex, ey, elon, elat))
 
-            us = [0.0]
-            vs = [0.0]
-            for ex, ey in ent_local:
-                u = (ex - px) * ca + (ey - py) * sa
-                v = -(ex - px) * sa + (ey - py) * ca
-                if abs(v) <= 45.0:
-                    us.append(max(-155.0, min(155.0, u)))
-                if abs(u) <= 165.0 and abs(v) <= 38.0:
-                    vs.append(v)
+            matched_plats = platforms_by_pid.get(pid, [])
+            if matched_plats:
+                has_any_osm = True
+                for pg in matched_plats:
+                    platform_ll_geoms.append(pg)
+                    pm = geom_to_m(pg)
+                    if pm.geom_type == 'LineString':
+                        pm_buf = pm.buffer(5.8, cap_style='flat', join_style='round', resolution=5)
+                    else:
+                        pm_buf = pm.buffer(2.2, join_style='round', resolution=5)
+                    shapes.append(pm_buf)
+                    platform_m_geoms.append(pm_buf)
+            else:
+                # Geometric fallback for stops without OSM platform geometry
+                angs = stop_angles.get(pid, [])
+                angle = None
+                if angs:
+                    sx = sum(math.cos(2.0 * a) for a in angs)
+                    sy = sum(math.sin(2.0 * a) for a in angs)
+                    if sx * sx + sy * sy > 1e-9:
+                        angle = 0.5 * math.atan2(sy, sx)
+                if angle is None:
+                    angle = math.radians(61.0)
+                ca, sa = math.cos(angle), math.sin(angle)
+                us = [0.0]
+                vs = [0.0]
+                for ex, ey in ent_local:
+                    u = (ex - px) * ca + (ey - py) * sa
+                    v = -(ex - px) * sa + (ey - py) * ca
+                    if abs(v) <= 42.0:
+                        us.append(max(-145.0, min(145.0, u)))
+                    if abs(u) <= 155.0 and abs(v) <= 34.0:
+                        vs.append(v)
+                umin = min(us) - 14.0
+                umax = max(us) + 14.0
+                if umax - umin < 70.0:
+                    mid = 0.5 * (umin + umax)
+                    umin, umax = mid - 35.0, mid + 35.0
+                vmin = min(min(vs) - 10.0, -12.5)
+                vmax = max(max(vs) + 10.0, 12.5)
+                rect = make_oriented_rect(px, py, angle, umin, umax, vmin, vmax)
+                shapes.append(rect)
+                platform_m_geoms.append(rect)
 
-            umin = min(us) - 16.0
-            umax = max(us) + 16.0
-            min_len = 74.0
-            if umax - umin < min_len:
-                mid = 0.5 * (umin + umax)
-                umin, umax = mid - min_len / 2.0, mid + min_len / 2.0
+        if has_any_osm:
+            osm_matched_stations += 1
 
-            vmin = min(min(vs) - 14.0, -15.5)
-            vmax = max(max(vs) + 14.0, 15.5)
-            shapes.append(make_oriented_rect(px, py, angle, umin, umax, vmin, vmax))
-
-            # Smoothly enclose every entrance belonging to this stop with generous rounded coverage
-            for ex, ey in ent_local:
-                u = (ex - px) * ca + (ey - py) * sa
-                u_clamped = max(umin + 6.0, min(umax - 6.0, u))
-                proj_x = px + u_clamped * ca
-                proj_y = py + u_clamped * sa
-                if math.hypot(ex - proj_x, ey - proj_y) > 2.0:
-                    shapes.append(LineString([(proj_x, proj_y), (ex, ey)]).buffer(11.0, cap_style='round', resolution=5))
-                shapes.append(Point(ex, ey).buffer(13.5, resolution=6))
-
-        # B. Connect multiple platforms inside complex via wide smooth underground corridors (MST)
-        if len(all_pids) >= 2:
-            used = {0}
-            while len(used) < len(all_pids):
-                best = None
-                for i in used:
-                    xi, yi = pid_xy[all_pids[i]]
-                    for j in range(len(all_pids)):
-                        if j in used:
+        # B. Add OSM indoor mezzanines / concourses attached to this complex's platforms
+        base_m_union = unary_union(platform_m_geoms) if platform_m_geoms else None
+        if indoor_tree is not None and base_m_union is not None:
+            comp_ll_union = unary_union(
+                platform_ll_geoms + [Point(parents[p]['lon'], parents[p]['lat']) for p in all_pids]
+            )
+            for idx in indoor_tree.query(comp_ll_union.buffer(0.0005)):
+                osm_sys, ig, _ = osm_indoors[idx]
+                if not compat_sys(osm_sys, comp_sys):
+                    continue
+                # Ensure this indoor area isn't strictly closer to a different station complex
+                ig_c = ig.centroid
+                nearest_ci = None
+                nearest_d = 1e9
+                if pid_tree is not None:
+                    for pidx in pid_tree.query(ig.buffer(0.0012)):
+                        pid_c = pid_list[pidx]
+                        if not compat_sys(osm_sys, pid_to_sys[pid_c]):
                             continue
-                        xj, yj = pid_xy[all_pids[j]]
-                        d = math.hypot(xj - xi, yj - yi)
-                        if best is None or d < best[0]:
-                            best = (d, i, j)
-                if best:
-                    _, i, j = best
-                    used.add(j)
-                    p1 = pid_xy[all_pids[i]]
-                    p2 = pid_xy[all_pids[j]]
-                    if math.hypot(p2[0] - p1[0], p2[1] - p1[1]) > 1.0:
-                        shapes.append(LineString([p1, p2]).buffer(13.0, cap_style='round', resolution=5))
+                        d_m = dist_m_ll(ig_c, pid_pts[pidx])
+                        if d_m < nearest_d:
+                            nearest_d = d_m
+                            nearest_ci = pid_to_comp[pid_c]
+                if nearest_ci is not None and nearest_ci != ci and osm_sys == 'UNKNOWN':
+                    continue
+                im = geom_to_m(ig)
+                if im.distance(base_m_union) <= 14.0:
+                    shapes.append(im.buffer(1.8, join_style='round', resolution=5))
 
-        # C. Geometric union + generous smooth closing/rounding + gentle lower-res simplification
+        # C. Add OSM underground pedestrian corridors & transfer passageways (2-hop flood from platforms/mezzanines)
+        if corridor_tree is not None and shapes:
+            seed_m = unary_union(shapes)
+            comp_ll_env = unary_union(
+                platform_ll_geoms
+                + [Point(parents[p]['lon'], parents[p]['lat']) for p in all_pids]
+                + [Point(elon, elat) for _, _, elon, elat in comp_ent_m]
+            )
+            cand_corrs = []
+            for idx in corridor_tree.query(comp_ll_env.buffer(0.0008)):
+                osm_sys, cg, _ = osm_corridors[idx]
+                if not compat_sys(osm_sys, comp_sys):
+                    continue
+                cm = geom_to_m(cg)
+                # Keep corridors strictly near this complex (never sprawling across whole blocks)
+                min_pid_d = min(
+                    math.hypot(cm.centroid.x - px, cm.centroid.y - py)
+                    for px, py in pid_xy.values()
+                )
+                if min_pid_d > 165.0:
+                    continue
+                cand_corrs.append((idx, cg, cm, osm_sys))
+
+            used_corr = set()
+            frontier = seed_m
+            for _hop in range(2):
+                added_hop = []
+                for idx, cg, cm, osm_sys in cand_corrs:
+                    if idx in used_corr:
+                        continue
+                    if cm.distance(frontier) <= 10.0:
+                        # Skip if corridor midpoint is clearly closer to another unrelated station
+                        mid_pt = cg.interpolate(0.5, normalized=True)
+                        other_closer = False
+                        if pid_tree is not None:
+                            d_self = min(dist_m_ll(mid_pt, Point(parents[p]['lon'], parents[p]['lat'])) for p in all_pids)
+                            for pidx in pid_tree.query(mid_pt.buffer(0.0012)):
+                                pid_c = pid_list[pidx]
+                                if pid_to_comp[pid_c] == ci:
+                                    continue
+                                if not compat_sys(osm_sys, pid_to_sys[pid_c]):
+                                    continue
+                                if dist_m_ll(mid_pt, pid_pts[pidx]) + 15.0 < d_self:
+                                    other_closer = True
+                                    break
+                        if other_closer:
+                            continue
+                        used_corr.add(idx)
+                        cbuf = cm.buffer(4.2, cap_style='round', join_style='round', resolution=4)
+                        shapes.append(cbuf)
+                        added_hop.append(cbuf)
+                if not added_hop:
+                    break
+                frontier = unary_union([frontier] + added_hop)
+
+        # D. Lightly cover street-level entrances not already inside the OSM footprint
+        cur_union = unary_union(shapes) if shapes else None
+        if cur_union is not None and comp_ent_m:
+            from shapely.ops import nearest_points
+            for ex, ey, _, _ in comp_ent_m:
+                ept = Point(ex, ey)
+                d_ent = ept.distance(cur_union)
+                if d_ent > 1.5 and d_ent <= 110.0:
+                    p_on_area, _ = nearest_points(cur_union, ept)
+                    shapes.append(LineString([p_on_area, ept]).buffer(5.5, cap_style='round', resolution=4))
+                if d_ent <= 110.0:
+                    shapes.append(ept.buffer(7.0, resolution=5))
+
+        # E. Ensure multi-platform complexes stay connected as one cohesive clickable area
+        if len(all_pids) >= 2:
+            cur_merged = unary_union(shapes)
+            if cur_merged.geom_type == 'MultiPolygon':
+                from shapely.ops import nearest_points
+                parts = [p for p in cur_merged.geoms if p.area >= 30.0]
+                if len(parts) >= 2:
+                    connected = {0}
+                    while len(connected) < len(parts):
+                        best_pair = None
+                        for i in connected:
+                            for j in range(len(parts)):
+                                if j in connected:
+                                    continue
+                                d = parts[i].distance(parts[j])
+                                if best_pair is None or d < best_pair[0]:
+                                    best_pair = (d, i, j)
+                        if best_pair is None:
+                            break
+                        _, i, j = best_pair
+                        connected.add(j)
+                        pa, pb = nearest_points(parts[i], parts[j])
+                        if pa.distance(pb) > 0.5:
+                            shapes.append(LineString([pa, pb]).buffer(7.5, cap_style='round', resolution=4))
+
+        # F. Union + crisp smoothing + topology-preserving simplification
+        from shapely import set_precision
         merged = unary_union(shapes)
-        merged = merged.buffer(13.0, join_style='round', resolution=6).buffer(-7.0, join_style='round', resolution=6)
-        merged = merged.simplify(3.0, preserve_topology=True)
+        merged = merged.buffer(4.5, join_style='round', resolution=6).buffer(-2.2, join_style='round', resolution=6)
+        merged = set_precision(merged, 0.25)
+        merged = merged.simplify(2.0, preserve_topology=True)
 
-        polys = list(merged.geoms) if merged.geom_type == 'MultiPolygon' else ([merged] if merged.geom_type == 'Polygon' else [])
+        polys = (
+            list(merged.geoms)
+            if merged.geom_type == 'MultiPolygon'
+            else ([merged] if merged.geom_type == 'Polygon' else [])
+        )
         if not polys:
             continue
 
@@ -1317,17 +1587,17 @@ def build_station_area_polygons(stations_list, st_by_id, segs_map, ent_by_parent
         if len(polys) == 1:
             p = polys[0]
             coords = [ring_to_ll(p.exterior.coords)] + [
-                ring_to_ll(r.coords) for r in p.interiors if Polygon(r).area >= 600.0
+                ring_to_ll(r.coords) for r in p.interiors if Polygon(r).area >= 350.0
             ]
             geom_out = {'type': 'Polygon', 'coordinates': coords}
         else:
             multi_coords = []
             for p in polys:
-                if p.area < 60.0:
+                if p.area < 40.0:
                     continue
                 multi_coords.append(
                     [ring_to_ll(p.exterior.coords)]
-                    + [ring_to_ll(r.coords) for r in p.interiors if Polygon(r).area >= 600.0]
+                    + [ring_to_ll(r.coords) for r in p.interiors if Polygon(r).area >= 350.0]
                 )
             if not multi_coords:
                 continue
@@ -1341,11 +1611,12 @@ def build_station_area_polygons(stations_list, st_by_id, segs_map, ent_by_parent
                 'stationIds': comp_ids,
                 'name': ' / '.join(st['name'] for st in comp_stations[:2]),
                 'isComplex': is_complex,
-                'isPath': 1 if all(sid.startswith('PATH_') for sid in comp_ids) else 0,
+                'isPath': 1 if comp_sys == 'PATH' else 0,
             },
             'geometry': geom_out,
         })
 
+    print(f"OSM-backed station areas: {osm_matched_stations}/{len(area_features)} stations matched real OSM platforms")
     return area_features
 
 station_area_features = build_station_area_polygons(
