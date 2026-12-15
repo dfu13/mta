@@ -1184,9 +1184,24 @@ export function App() {
         onSelectSavedPin={handleSelectSavedPin}
       />
 
-      {/* Top Header Bar: Top-Left Search + Star Button, Top-Right Refresh */}
+      {/* Top Header Bar: Top-Left Favorites Button + Search, Top-Right Refresh */}
       <header className="top-nav">
         <div className="top-nav-left">
+          <button
+            id="btn-open-saved"
+            type="button"
+            className={`map-fab saved-fab ${savedWindowOpen ? 'saved-active' : ''}`}
+            onClick={handleToggleSavedWindow}
+            aria-expanded={savedWindowOpen}
+            aria-label={savedWindowOpen ? 'Close Favorites' : 'Open Favorites'}
+            title={savedWindowOpen ? 'Close Favorites' : 'Open Favorites'}
+          >
+            {savedWindowOpen ? <X size={18} /> : <Star size={18} />}
+            {!savedWindowOpen && activeVisibleDestinations.length > 0 && (
+              <span className="map-fab-badge">{activeVisibleDestinations.length}</span>
+            )}
+          </button>
+
           <div className="map-search-wrap">
             <Search size={16} className="search-icon" />
             <input
@@ -1292,21 +1307,6 @@ export function App() {
               </div>
             )}
           </div>
-
-          <button
-            id="btn-open-saved"
-            type="button"
-            className={`map-fab saved-fab ${savedWindowOpen ? 'saved-active' : ''}`}
-            onClick={handleToggleSavedWindow}
-            aria-expanded={savedWindowOpen}
-            aria-label="Favorites"
-            title={savedWindowOpen ? 'Close Favorites' : 'Open Favorites'}
-          >
-            <Star size={18} fill={savedWindowOpen ? 'currentColor' : 'none'} />
-            {activeVisibleDestinations.length > 0 && (
-              <span className="map-fab-badge">{activeVisibleDestinations.length}</span>
-            )}
-          </button>
         </div>
 
         {/* Top-Right Control: Refresh with Staleness */}

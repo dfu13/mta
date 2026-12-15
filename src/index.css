@@ -1725,7 +1725,7 @@ button.arrival-row.clickable:hover .arrival-chevron {
   }
 
   .map-search-dropdown {
-    left: 0;
+    left: -48px;
     right: auto;
     width: calc(100vw - 20px);
     min-width: 0;
