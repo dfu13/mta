@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   ArrowLeftRight,
@@ -6,15 +6,24 @@ import {
   ChevronRight,
   ChevronUp,
   Clock,
+  DoorOpen,
   Footprints,
   LocateFixed,
   Map as MapIcon,
   MapPin,
   X,
 } from 'lucide-react';
-import type { LiveTrain, ParentStop, Station } from '../types';
+import type { LiveTrain, ParentStop, Station, StaticSubwayData, SubwayEntranceTuple } from '../types';
 import type { LiveClientSnapshot } from '../services/mtaClient';
-import type { ActiveNavWalkPaths } from '../services/walkingClient';
+import {
+  fetchExitStreetNames,
+  type ActiveNavWalkPaths,
+} from '../services/walkingClient';
+import {
+  computeRouteGuidance,
+  type CarBoardingAdvice,
+  type ExitCluster,
+} from '../utils/carBoarding';
 import {
   getInComplexTransferSeconds,
   getTransferSeconds,
@@ -35,7 +44,9 @@ interface RouteNavigationViewProps {
   destStation: Station;
   destinationLabel?: string;
   allStationsById: Map<string, Station>;
+  staticData?: StaticSubwayData | null;
   stopsById?: Record<string, ParentStop>;
+  entrances?: SubwayEntranceTuple[];
   transferWalkSec?: Record<string, number>;
   walkPaths?: ActiveNavWalkPaths | null;
   liveData: LiveClientSnapshot | null;
@@ -48,6 +59,59 @@ interface RouteNavigationViewProps {
   onClose: () => void;
   onSelectStation: (stationId: string) => void;
   onTrackTrain: (train: LiveTrain) => void;
+  onHighlightExit?: (exit: { lat: number; lon: number; label: string } | null) => void;
+}
+
+function TrainCarDiagram({
+  advice,
+  lineColor,
+  textColor,
+}: {
+  advice: CarBoardingAdvice;
+  lineColor: string;
+  textColor: string;
+}) {
+  // Render cars left-to-right from Back (carCount) -> Front (1) so the train travels left -> right
+  const cars = Array.from({ length: advice.carCount }, (_, i) => advice.carCount - i);
+
+  return (
+    <div className="nav-car-card" aria-label={`Board ${advice.label}, ${advice.carRangeLabel}`}>
+      <div className="nav-car-head">
+        <span className="nav-car-badge">
+          Board <strong>{advice.section === 'any' ? 'Any car' : advice.label}</strong>
+        </span>
+        <span className="nav-car-range">{advice.carRangeLabel}</span>
+      </div>
+
+      <div className="nav-car-track" aria-hidden="true">
+        <span className="nav-car-end-label">Back</span>
+        <div className="nav-car-train">
+          {cars.map((carNum) => {
+            const active =
+              carNum >= advice.highlightStart && carNum <= advice.highlightEnd;
+            const isNose = carNum === 1;
+            return (
+              <span
+                key={carNum}
+                className={`nav-car-unit ${active ? 'active' : ''} ${isNose ? 'nose' : ''}`}
+                style={
+                  active
+                    ? { backgroundColor: lineColor, borderColor: lineColor, color: textColor }
+                    : undefined
+                }
+              />
+            );
+          })}
+          <span className="nav-car-arrow" style={{ color: lineColor }}>
+            &#9656;
+          </span>
+        </div>
+        <span className="nav-car-end-label front">Front</span>
+      </div>
+
+      <div className="nav-car-reason">{advice.reason}</div>
+    </div>
+  );
 }
 
 export function RouteNavigationView({
@@ -55,7 +119,9 @@ export function RouteNavigationView({
   destStation,
   destinationLabel,
   allStationsById,
+  staticData,
   stopsById,
+  entrances,
   transferWalkSec,
   walkPaths,
   liveData,
@@ -68,8 +134,116 @@ export function RouteNavigationView({
   onClose,
   onSelectStation,
   onTrackTrain,
+  onHighlightExit,
 }: RouteNavigationViewProps) {
   const [expandedLegs, setExpandedLegs] = useState<Record<number, boolean>>({});
+  const [selectedDestExitId, setSelectedDestExitId] = useState<string | null>(null);
+  const [exitNames, setExitNames] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    setSelectedDestExitId(null);
+  }, [option]);
+
+  const guidance = useMemo(
+    () =>
+      computeRouteGuidance(
+        option,
+        destStation,
+        userLocation,
+        entrances,
+        stopsById,
+        allStationsById,
+        staticData
+      ),
+    [option, destStation, userLocation, entrances, stopsById, allStationsById, staticData]
+  );
+
+  // Batch-resolve real NYC street intersection names via Valhalla /locate
+  useEffect(() => {
+    const pts: Array<{ id: string; lat: number; lon: number; fallback: string }> = [];
+    const seen = new Set<string>();
+    const addCluster = (c: ExitCluster | null | undefined) => {
+      if (!c || seen.has(c.id)) return;
+      seen.add(c.id);
+      pts.push({ id: c.id, lat: c.lat, lon: c.lon, fallback: c.fallbackLabel });
+    };
+
+    addCluster(guidance.boardingEntrance);
+    for (const lg of guidance.legs) {
+      addCluster(lg.recommendedExit);
+      for (const ex of lg.destinationExits.slice(0, 8)) {
+        addCluster(ex);
+      }
+    }
+
+    if (pts.length === 0) return;
+    const controller = new AbortController();
+    let cancelled = false;
+    fetchExitStreetNames(pts, controller.signal).then((names) => {
+      if (!cancelled && Object.keys(names).length > 0) {
+        setExitNames((prev) => ({ ...prev, ...names }));
+      }
+    });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [guidance]);
+
+  const getExitLabel = (c: ExitCluster | null | undefined): string => {
+    if (!c) return '';
+    return exitNames[c.id] || c.fallbackLabel;
+  };
+
+  // Deduplicate destination exits that resolve to the exact same normalized street intersection
+  const lastLegIdx = option.legs.length - 1;
+  const lastLegGuidance = guidance.legs[lastLegIdx];
+  const dedupedDestExits = useMemo(() => {
+    const raw = lastLegGuidance?.destinationExits ?? [];
+    if (raw.length <= 1) return raw;
+    const byKey = new Map<string, ExitCluster>();
+    for (const ex of raw) {
+      const resolved = exitNames[ex.id];
+      const normKey = resolved
+        ? resolved
+            .split('&')
+            .map((s) => s.trim().toLowerCase())
+            .sort()
+            .join('&')
+        : ex.id;
+      const existing = byKey.get(normKey);
+      if (!existing) {
+        byKey.set(normKey, ex);
+      } else if (ex.hasElevator && !existing.hasElevator) {
+        byKey.set(normKey, { ...existing, hasElevator: true });
+      }
+    }
+    return Array.from(byKey.values()).slice(0, 6);
+  }, [lastLegGuidance, exitNames]);
+
+  const activeDestExit = useMemo(() => {
+    if (dedupedDestExits.length === 0) return lastLegGuidance?.recommendedExit ?? null;
+    if (selectedDestExitId) {
+      const match = dedupedDestExits.find((e) => e.id === selectedDestExitId);
+      if (match) return match;
+    }
+    return lastLegGuidance?.recommendedExit ?? dedupedDestExits[0] ?? null;
+  }, [dedupedDestExits, selectedDestExitId, lastLegGuidance]);
+
+  // Notify parent / map of the active highlighted street exit
+  useEffect(() => {
+    if (!onHighlightExit) return;
+    if (activeDestExit) {
+      onHighlightExit({
+        lat: activeDestExit.lat,
+        lon: activeDestExit.lon,
+        label: exitNames[activeDestExit.id] || activeDestExit.fallbackLabel,
+      });
+    } else {
+      onHighlightExit(null);
+    }
+    return () => onHighlightExit(null);
+  }, [activeDestExit, exitNames, onHighlightExit]);
 
   const liveTrainByTripId = useMemo(() => {
     const map = new Map<string, LiveTrain>();
@@ -284,6 +458,17 @@ export function RouteNavigationView({
                 {userLocation?.simulated ? 'From Midtown preview' : 'From your location'} &middot;{' '}
                 {formatDistance(initialWalkMiles, initialWalkSec)}
               </div>
+              {guidance.boardingEntrance && (
+                <div className="nav-exit-hint">
+                  <DoorOpen size={12} />
+                  <span>
+                    Enter via <strong>{getExitLabel(guidance.boardingEntrance)}</strong>
+                  </span>
+                  {guidance.boardingEntrance.hasElevator && (
+                    <span className="nav-ada-tag">ADA</span>
+                  )}
+                </div>
+              )}
             </div>
           </li>
 
@@ -291,6 +476,7 @@ export function RouteNavigationView({
           {option.legs.map((leg, legIdx) => {
             const routeMeta = ROUTE_COLORS[leg.routeId];
             const lineColor = routeMeta?.bg ?? '#111318';
+            const lineFg = routeMeta?.fg ?? '#ffffff';
             const legEta = formatMinutesAway(leg.departTime, nowMs, leg.timing);
             const rideMin = Math.max(1, Math.round((leg.arriveTime - leg.departTime) / 60));
             const intermediateStops =
@@ -329,6 +515,31 @@ export function RouteNavigationView({
               waitAfterWalkMin > 0
                 ? `~${transferWalkMin} min walk + ~${waitAfterWalkMin} min wait`
                 : `~${transferWalkMin} min walk + <1 min wait`;
+
+            const legGuidance = guidance.legs[legIdx];
+            const isLastLeg = legIdx === lastLegIdx;
+            let effectiveBoarding: CarBoardingAdvice | null = legGuidance?.boarding ?? null;
+
+            if (isLastLeg && activeDestExit) {
+              const exitLabel = getExitLabel(activeDestExit);
+              if (!hasFinalWalk && activeDestExit.boarding) {
+                effectiveBoarding = {
+                  ...activeDestExit.boarding,
+                  reason: `Best for ${exitLabel} exit`,
+                };
+              } else if (hasFinalWalk && effectiveBoarding) {
+                effectiveBoarding = {
+                  ...effectiveBoarding,
+                  reason: `Best for ${exitLabel} exit toward ${destStation.name}`,
+                };
+              }
+            } else if (!isLastLeg && legGuidance?.recommendedExit && effectiveBoarding) {
+              const xferExitLabel = getExitLabel(legGuidance.recommendedExit);
+              effectiveBoarding = {
+                ...effectiveBoarding,
+                reason: `Best for ${xferExitLabel} exit toward ${nextLeg?.fromStationName ?? ''}`,
+              };
+            }
 
             return (
               <li key={`${leg.tripId}-${legIdx}`} className="nav-leg-group">
@@ -378,6 +589,14 @@ export function RouteNavigationView({
                             : legEta.text}
                       </span>
                     </div>
+
+                    {effectiveBoarding && (
+                      <TrainCarDiagram
+                        advice={effectiveBoarding}
+                        lineColor={lineColor}
+                        textColor={lineFg}
+                      />
+                    )}
 
                     <div className="nav-ride-controls">
                       {intermediateStops.length > 0 ? (
@@ -465,6 +684,19 @@ export function RouteNavigationView({
                           <span className="nav-step-time">{formatClockTime(leg.arriveTime)}</span>
                         </div>
 
+                        {legGuidance?.recommendedExit && (
+                          <div className="nav-exit-hint">
+                            <DoorOpen size={12} />
+                            <span>
+                              Take exit:{' '}
+                              <strong>{getExitLabel(legGuidance.recommendedExit)}</strong>
+                            </span>
+                            {legGuidance.recommendedExit.hasElevator && (
+                              <span className="nav-ada-tag">ADA</span>
+                            )}
+                          </div>
+                        )}
+
                         <div className="nav-transfer-card">
                           <span className="nav-transfer-icon" aria-hidden="true">
                             {isFreeUnderground ? (
@@ -512,6 +744,18 @@ export function RouteNavigationView({
                           </span>
                           <span className="nav-step-time">{formatClockTime(leg.arriveTime)}</span>
                         </div>
+
+                        {activeDestExit && (
+                          <div className="nav-exit-hint">
+                            <DoorOpen size={12} />
+                            <span>
+                              Take exit: <strong>{getExitLabel(activeDestExit)}</strong>
+                            </span>
+                            {activeDestExit.hasElevator && (
+                              <span className="nav-ada-tag">ADA</span>
+                            )}
+                          </div>
+                        )}
 
                         <div className="nav-transfer-card">
                           <span className="nav-transfer-icon" aria-hidden="true">
@@ -587,6 +831,45 @@ export function RouteNavigationView({
                       <div className="nav-step-meta">
                         {destStation.borough} &middot; Exit train here
                       </div>
+
+                      {dedupedDestExits.length > 0 && (
+                        <div className="nav-exits-picker" aria-label="Choose your street exit">
+                          <div className="nav-exits-picker-label">
+                            <DoorOpen size={12} />
+                            <span>
+                              {dedupedDestExits.length > 1
+                                ? 'Choose exit (updates car position):'
+                                : 'Street exit:'}
+                            </span>
+                          </div>
+                          <div className="nav-exits-list">
+                            {dedupedDestExits.map((ex) => {
+                              const isSelected = activeDestExit?.id === ex.id;
+                              const posLabel =
+                                ex.boarding?.section === 'front'
+                                  ? 'Front'
+                                  : ex.boarding?.section === 'back'
+                                    ? 'Back'
+                                    : 'Middle';
+                              return (
+                                <button
+                                  key={ex.id}
+                                  type="button"
+                                  className={`nav-exit-chip ${isSelected ? 'selected' : ''}`}
+                                  onClick={() => setSelectedDestExitId(ex.id)}
+                                  aria-pressed={isSelected}
+                                >
+                                  <span className="nav-exit-chip-name">{getExitLabel(ex)}</span>
+                                  <span className="nav-exit-chip-meta">
+                                    <span className="nav-exit-pos-tag">{posLabel}</span>
+                                    {ex.hasElevator && <span className="nav-ada-tag">ADA</span>}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
                     </div>
                   </div>
                 )}

@@ -343,3 +343,125 @@ export async function fetchPedestrianWalkPath(
     if (signal) signal.removeEventListener('abort', onParentAbort);
   }
 }
+
+const VALHALLA_LOCATE_URL = 'https://valhalla1.openstreetmap.de/locate';
+const exitStreetNameCache = new Map<string, string>();
+const MAX_EXIT_NAME_CACHE = 400;
+
+function shortenNycStreetName(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^East\s+/i, 'E ')
+    .replace(/^West\s+/i, 'W ')
+    .replace(/^North\s+/i, 'N ')
+    .replace(/^South\s+/i, 'S ')
+    .replace(/\bStreet\b/gi, 'St')
+    .replace(/\bAvenue\b/gi, 'Av')
+    .replace(/\bBoulevard\b/gi, 'Blvd')
+    .replace(/\bPlace\b/gi, 'Pl')
+    .replace(/\bSquare\b/gi, 'Sq')
+    .replace(/\bParkway\b/gi, 'Pkwy')
+    .replace(/\bDrive\b/gi, 'Dr')
+    .replace(/\bWest$/i, 'W')
+    .replace(/\bEast$/i, 'E');
+}
+
+interface ValhallaLocateEdge {
+  edge_info?: {
+    names?: string[];
+  };
+}
+
+interface ValhallaLocateResult {
+  edges?: ValhallaLocateEdge[];
+}
+
+/**
+ * Batch-resolve real NYC street intersection names (e.g. "E 8th St & Broadway")
+ * for subway entrances/exits using Valhalla's OSM /locate endpoint.
+ */
+export async function fetchExitStreetNames(
+  points: Array<{ id: string; lat: number; lon: number; fallback: string }>,
+  signal?: AbortSignal
+): Promise<Record<string, string>> {
+  const out: Record<string, string> = {};
+  const missing: Array<{ id: string; cacheKey: string; lat: number; lon: number; fallback: string }> = [];
+
+  for (const pt of points) {
+    const cacheKey = `${pt.lat.toFixed(5)},${pt.lon.toFixed(5)}`;
+    const cached = exitStreetNameCache.get(cacheKey);
+    if (cached) {
+      out[pt.id] = cached;
+    } else {
+      missing.push({ ...pt, cacheKey });
+    }
+  }
+
+  if (missing.length === 0) return out;
+
+  const controller = new AbortController();
+  const onParentAbort = () => controller.abort();
+  if (signal) {
+    if (signal.aborted) return out;
+    signal.addEventListener('abort', onParentAbort, { once: true });
+  }
+  const timer = window.setTimeout(() => controller.abort(), 5500);
+
+  try {
+    const resp = await fetch(VALHALLA_LOCATE_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        locations: missing.map((m) => ({ lat: m.lat, lon: m.lon, radius: 40 })),
+        costing: 'pedestrian',
+        verbose: true,
+      }),
+      signal: controller.signal,
+    });
+    if (!resp.ok) return out;
+
+    const results = (await resp.json()) as ValhallaLocateResult[];
+    if (!Array.isArray(results)) return out;
+
+    for (let i = 0; i < missing.length && i < results.length; i++) {
+      const item = missing[i];
+      const edges = results[i]?.edges ?? [];
+      const uniqueStreets: string[] = [];
+      const seenNorm = new Set<string>();
+
+      for (const edge of edges) {
+        for (const rawName of edge.edge_info?.names ?? []) {
+          const short = shortenNycStreetName(rawName);
+          const norm = short.toLowerCase();
+          if (!short || seenNorm.has(norm)) continue;
+          seenNorm.add(norm);
+          uniqueStreets.push(short);
+          if (uniqueStreets.length >= 2) break;
+        }
+        if (uniqueStreets.length >= 2) break;
+      }
+
+      const resolved =
+        uniqueStreets.length >= 2
+          ? `${uniqueStreets[0]} & ${uniqueStreets[1]}`
+          : uniqueStreets.length === 1
+            ? uniqueStreets[0]
+            : item.fallback;
+
+      out[item.id] = resolved;
+      if (exitStreetNameCache.size >= MAX_EXIT_NAME_CACHE) {
+        const oldest = exitStreetNameCache.keys().next().value;
+        if (oldest !== undefined) exitStreetNameCache.delete(oldest);
+      }
+      exitStreetNameCache.set(item.cacheKey, resolved);
+    }
+
+    return out;
+  } catch {
+    return out;
+  } finally {
+    window.clearTimeout(timer);
+    if (signal) signal.removeEventListener('abort', onParentAbort);
+  }
+}
+

@@ -3319,5 +3319,213 @@ button.dest-itin-row.clickable:hover .dest-itin-nav-chevron {
   }
 }
 
+/* ========================================================
+   CAR BOARDING DIAGRAM & STREET EXIT GUIDANCE
+   ======================================================== */
+.nav-car-card {
+  margin-top: 9px;
+  padding: 9px 11px;
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+  border: 1px solid var(--border-hairline);
+}
+
+.nav-car-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.nav-car-badge {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+.nav-car-badge strong {
+  color: var(--ink-primary);
+  font-weight: 800;
+}
+
+.nav-car-range {
+  font-size: 11px;
+  font-weight: 700;
+  font-family: var(--font-mono);
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+
+.nav-car-track {
+  margin-top: 7px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.nav-car-end-label {
+  font-size: 9.5px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--ink-muted);
+  flex-shrink: 0;
+}
+
+.nav-car-end-label.front {
+  color: var(--ink-secondary);
+}
+
+.nav-car-train {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+}
+
+.nav-car-unit {
+  flex: 1;
+  height: 11px;
+  border-radius: 3px;
+  background: rgba(17, 19, 24, 0.11);
+  border: 1px solid rgba(17, 19, 24, 0.12);
+  transition: background-color 0.18s ease, transform 0.18s ease;
+}
+
+.nav-car-unit.nose {
+  border-radius: 3px 7px 7px 3px;
+}
+
+.nav-car-unit.active {
+  box-shadow: 0 1px 4px rgba(17, 19, 24, 0.18);
+  transform: scaleY(1.12);
+}
+
+.nav-car-arrow {
+  font-size: 11px;
+  line-height: 1;
+  margin-left: 1px;
+  flex-shrink: 0;
+}
+
+.nav-car-reason {
+  margin-top: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-muted);
+  line-height: 1.3;
+}
+
+.nav-exit-hint {
+  margin-top: 7px;
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 5px 9px;
+  border-radius: var(--radius-sm);
+  background: rgba(0, 98, 207, 0.07);
+  border: 1px solid rgba(0, 98, 207, 0.16);
+  color: #0b4a91;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.nav-exit-hint strong {
+  color: #062f60;
+  font-weight: 800;
+}
+
+.nav-ada-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(0, 98, 207, 0.14);
+  color: #0050ad;
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+}
+
+.nav-exits-picker {
+  margin-top: 10px;
+  padding-top: 9px;
+  border-top: 1px dashed var(--border-hairline);
+}
+
+.nav-exits-picker-label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ink-secondary);
+  margin-bottom: 7px;
+}
+
+.nav-exits-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.nav-exit-chip {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-hairline);
+  background: #ffffff;
+  text-align: left;
+  transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.nav-exit-chip:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-subtle);
+}
+
+.nav-exit-chip.selected {
+  border-color: #0062cf;
+  background: rgba(0, 98, 207, 0.06);
+  box-shadow: 0 0 0 1px rgba(0, 98, 207, 0.2);
+}
+
+.nav-exit-chip-name {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink-primary);
+  min-width: 0;
+  line-height: 1.25;
+}
+
+.nav-exit-chip-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.nav-exit-pos-tag {
+  font-size: 10.5px;
+  font-weight: 800;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: var(--surface-subtle);
+  color: var(--ink-secondary);
+}
+
+.nav-exit-chip.selected .nav-exit-pos-tag {
+  background: #0062cf;
+  color: #ffffff;
+}
+
+
 
 

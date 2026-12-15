@@ -29,6 +29,7 @@ interface SubwayMapProps {
   activeRoute?: DestinationOption | null;
   activeRouteDest?: Station | null;
   activeRouteWalkPaths?: ActiveNavWalkPaths | null;
+  highlightedExit?: { lat: number; lon: number; label: string } | null;
   fitRouteNonce?: number;
   favoriteIds: Set<string>;
   activeLineFilter: readonly string[];
@@ -199,7 +200,8 @@ function buildActiveRouteGeoJson(
   activeRouteDest: Station | null | undefined,
   walkPaths: ActiveNavWalkPaths | null | undefined,
   staticData: StaticSubwayData | null,
-  userLocation: UserLocation | null
+  userLocation: UserLocation | null,
+  highlightedExit?: { lat: number; lon: number; label: string } | null
 ) {
   const lineFeatures: Array<{
     type: 'Feature';
@@ -208,7 +210,7 @@ function buildActiveRouteGeoJson(
   }> = [];
   const waypointFeatures: Array<{
     type: 'Feature';
-    properties: { role: 'board' | 'transfer' | 'arrive'; color: string };
+    properties: { role: 'board' | 'transfer' | 'arrive' | 'exit'; color: string };
     geometry: { type: 'Point'; coordinates: [number, number] };
   }> = [];
   const allCoords: [number, number][] = [];
@@ -405,6 +407,22 @@ function buildActiveRouteGeoJson(
           geometry: { type: 'Point', coordinates: endPt },
         });
         allCoords.push(endPt);
+        if (highlightedExit) {
+          const exPt: [number, number] = [highlightedExit.lon, highlightedExit.lat];
+          if (Math.hypot(exPt[0] - endPt[0], exPt[1] - endPt[1]) > 0.0001) {
+            lineFeatures.push({
+              type: 'Feature',
+              properties: { kind: 'walk', color: '#0062CF' },
+              geometry: { type: 'LineString', coordinates: [endPt, exPt] },
+            });
+          }
+          waypointFeatures.push({
+            type: 'Feature',
+            properties: { role: 'exit', color: '#0062CF' },
+            geometry: { type: 'Point', coordinates: exPt },
+          });
+          allCoords.push(exPt);
+        }
       }
     }
   }
@@ -424,6 +442,7 @@ export function SubwayMap({
   activeRoute,
   activeRouteDest,
   activeRouteWalkPaths,
+  highlightedExit,
   fitRouteNonce,
   favoriteIds,
   activeLineFilter,
@@ -781,9 +800,33 @@ export function SubwayMap({
         type: 'circle',
         source: 'nav-route-waypoints',
         paint: {
-          'circle-radius': ['interpolate', ['linear'], ['zoom'], 10, 5.5, 14, 7.5, 16, 9.0],
-          'circle-color': ['case', ['==', ['get', 'role'], 'arrive'], '#111318', '#ffffff'],
-          'circle-stroke-color': ['case', ['==', ['get', 'role'], 'arrive'], '#ffffff', ['get', 'color']],
+          'circle-radius': [
+            'interpolate',
+            ['linear'],
+            ['zoom'],
+            10,
+            ['case', ['==', ['get', 'role'], 'exit'], 4.5, 5.5],
+            14,
+            ['case', ['==', ['get', 'role'], 'exit'], 6.5, 7.5],
+            16,
+            ['case', ['==', ['get', 'role'], 'exit'], 8.0, 9.0],
+          ],
+          'circle-color': [
+            'case',
+            ['==', ['get', 'role'], 'arrive'],
+            '#111318',
+            ['==', ['get', 'role'], 'exit'],
+            '#0062CF',
+            '#ffffff',
+          ],
+          'circle-stroke-color': [
+            'case',
+            ['==', ['get', 'role'], 'arrive'],
+            '#ffffff',
+            ['==', ['get', 'role'], 'exit'],
+            '#ffffff',
+            ['get', 'color'],
+          ],
           'circle-stroke-width': 3,
         },
       });
@@ -1138,7 +1181,8 @@ export function SubwayMap({
       activeRouteDest,
       activeRouteWalkPaths,
       staticData,
-      userLocation
+      userLocation,
+      highlightedExit
     );
     lineSrc?.setData(built.lines);
     wpSrc?.setData(built.waypoints);
@@ -1170,7 +1214,7 @@ export function SubwayMap({
         essential: true,
       });
     }
-  }, [mapReady, activeRoute, activeRouteDest, activeRouteWalkPaths, fitRouteNonce, staticData, userLocation]);
+  }, [mapReady, activeRoute, activeRouteDest, activeRouteWalkPaths, highlightedExit, fitRouteNonce, staticData, userLocation]);
 
   // Handle smooth flyTo requests (deduplicated by nonce so changing activeRoute/selection never replays a stale flyTo)
   const lastFlyNonceRef = useRef<number | null>(null);

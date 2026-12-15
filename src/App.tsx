@@ -63,6 +63,7 @@ import {
   isWithinNycMetro,
   routeMatchesFilter,
 } from './utils/transit';
+import { clusterStationExits, pickClosestCluster } from './utils/carBoarding';
 
 const FAVORITES_STORAGE_KEY = 'mta_davidrayfu_favorites_v1';
 const FEATURED_HUB_IDS = ['127', 'A31', '132', '635', 'D17', '631', '229', '235'];
@@ -112,6 +113,11 @@ export function App() {
     destinationLabel?: string;
   } | null>(null);
   const [navWalkPaths, setNavWalkPaths] = useState<ActiveNavWalkPaths | null>(null);
+  const [highlightedExit, setHighlightedExit] = useState<{
+    lat: number;
+    lon: number;
+    label: string;
+  } | null>(null);
   const [navMapPreview, setNavMapPreview] = useState(false);
   const [fitRouteNonce, setFitRouteNonce] = useState(0);
   const [isMobileViewport, setIsMobileViewport] = useState(() =>
@@ -844,10 +850,10 @@ export function App() {
       const next: ActiveNavWalkPaths = { transfers: {} };
       const tasks: Promise<void>[] = [];
 
-      // 1. Initial walk: userLocation -> exact boarding platform of first leg (fallback to closest platform)
+      // 1. Initial walk: userLocation -> closest entry-allowed subway entrance (fallback to exact boarding platform)
       if (userLocation) {
         const firstLeg = option.legs[0];
-        const boardCoord =
+        const boardPlat =
           (firstLeg?.fromParentStopId && stopsMap?.[firstLeg.fromParentStopId]
             ? {
                 lat: stopsMap[firstLeg.fromParentStopId].lat,
@@ -855,12 +861,25 @@ export function App() {
               }
             : null) ??
           closestPlatformToPoint(option.originStation, userLocation.lat, userLocation.lon);
+        const originEntClusters = firstLeg
+          ? clusterStationExits(firstLeg.fromStationId, staticData?.entrances, {
+              entryOnly: true,
+              nearPlatform: boardPlat,
+              maxDistFromPlatformM: 240,
+            })
+          : [];
+        const bestOriginEnt = pickClosestCluster(
+          originEntClusters,
+          userLocation.lat,
+          userLocation.lon
+        );
+        const walkTarget = bestOriginEnt ?? boardPlat;
         tasks.push(
           fetchPedestrianWalkPath(
             userLocation.lat,
             userLocation.lon,
-            boardCoord.lat,
-            boardCoord.lon,
+            walkTarget.lat,
+            walkTarget.lon,
             controller.signal
           ).then((p) => {
             if (p) next.initial = p;
@@ -901,17 +920,28 @@ export function App() {
         );
       }
 
-      // 3. Final walk: exact alighting platform -> destStation
+      // 3. Final walk: closest street exit at alighting station -> destStation
       if (option.alightStation && option.alightStation.id !== destStation.id) {
         const lastLeg = option.legs[option.legs.length - 1];
-        const alightCoord =
+        const alightPlat =
           resolveStopCoord(lastLeg?.toParentStopId, option.alightStation) ??
           closestPlatformToPoint(option.alightStation, destStation.lat, destStation.lon);
-        const destPlat = closestPlatformToPoint(destStation, alightCoord.lat, alightCoord.lon);
+        const alightExitClusters = clusterStationExits(
+          option.alightStation.id,
+          staticData?.entrances,
+          { nearPlatform: alightPlat, maxDistFromPlatformM: 260 }
+        );
+        const bestAlightExit = pickClosestCluster(
+          alightExitClusters,
+          destStation.lat,
+          destStation.lon
+        );
+        const walkStart = bestAlightExit ?? alightPlat;
+        const destPlat = closestPlatformToPoint(destStation, walkStart.lat, walkStart.lon);
         tasks.push(
           fetchPedestrianWalkPath(
-            alightCoord.lat,
-            alightCoord.lon,
+            walkStart.lat,
+            walkStart.lon,
             destPlat.lat,
             destPlat.lon,
             controller.signal
@@ -932,7 +962,7 @@ export function App() {
       cancelled = true;
       controller.abort();
     };
-  }, [activeNavigation, userLocation, stationById, staticData?.stops]);
+  }, [activeNavigation, userLocation, stationById, staticData?.stops, staticData?.entrances]);
 
   const updatedAgoSec = liveData ? Math.max(0, Math.floor((nowMs - liveData.updatedAt) / 1000)) : null;
 
@@ -947,6 +977,7 @@ export function App() {
         activeRoute={activeNavigation?.option ?? null}
         activeRouteDest={activeNavigation?.destStation ?? null}
         activeRouteWalkPaths={navWalkPaths}
+        highlightedExit={highlightedExit}
         fitRouteNonce={fitRouteNonce}
         favoriteIds={favoriteIds}
         activeLineFilter={activeLineFilter}
@@ -1619,7 +1650,9 @@ export function App() {
                 destStation={activeNavigation.destStation}
                 destinationLabel={activeNavigation.destinationLabel}
                 allStationsById={stationById}
+                staticData={staticData}
                 stopsById={staticData?.stops}
+                entrances={staticData?.entrances}
                 transferWalkSec={staticData?.transferWalkSec}
                 walkPaths={navWalkPaths}
                 liveData={liveData}
@@ -1632,6 +1665,7 @@ export function App() {
                 onClose={handleCloseNavigation}
                 onSelectStation={handleSelectStation}
                 onTrackTrain={handleSelectTrainFromStop}
+                onHighlightExit={setHighlightedExit}
               />
             ) : selectedStation ? (
               <StopView
