@@ -422,7 +422,7 @@ button {
   width: 24px;
   height: 24px;
   border: none;
-  border-radius: 50%;
+  border-radius: 6px;
   background: transparent;
   color: var(--ink-muted);
   display: flex;
@@ -557,7 +557,7 @@ button {
 .icon-btn.round {
   width: 46px;
   height: 46px;
-  border-radius: 50%;
+  border-radius: var(--radius-md);
   background: var(--surface-primary);
   backdrop-filter: blur(16px);
   box-shadow: var(--shadow-md);
@@ -1200,7 +1200,7 @@ button {
   gap: 6px;
   height: 34px;
   padding: 0 12px;
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-sm);
   border: 1px solid var(--border-strong);
   background: var(--surface-solid);
   font-size: 12.5px;
@@ -2017,7 +2017,7 @@ button.arrival-row.clickable:hover .arrival-chevron {
   gap: 4px;
   height: 28px;
   padding: 0 10px;
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-sm);
   border: 1px solid var(--border-strong);
   background: var(--surface-solid);
   color: var(--ink-primary);
@@ -2070,7 +2070,7 @@ button.arrival-row.clickable:hover .arrival-chevron {
   align-items: center;
   gap: 5px;
   padding: 4px 10px;
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-sm);
   border: 1px solid rgba(0, 98, 207, 0.2);
   background: var(--accent-blue-soft);
   color: #0b3c78;
@@ -2859,7 +2859,7 @@ button.dest-itin-row.clickable:hover .dest-itin-nav-chevron {
   gap: 5px;
   height: 30px;
   padding: 0 11px;
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-sm);
   border: 1px solid var(--border-strong);
   background: var(--surface-subtle);
   color: var(--ink-secondary);
@@ -3488,7 +3488,7 @@ button.dest-itin-row.clickable:hover .dest-itin-nav-chevron {
   align-items: center;
   gap: 5px;
   padding: 5px 10px;
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   border: 1px solid var(--border-hairline);
   background: #ffffff;
   color: var(--ink-secondary);
@@ -3515,7 +3515,7 @@ button.dest-itin-row.clickable:hover .dest-itin-nav-chevron {
   align-items: center;
   gap: 5px;
   padding: 5px 10px;
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   border: 1px solid rgba(0, 98, 207, 0.25);
   background: rgba(0, 98, 207, 0.08);
   color: #0052ad;
