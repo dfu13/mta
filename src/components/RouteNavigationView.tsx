@@ -8,7 +8,6 @@ import {
   DoorOpen,
   Footprints,
   LocateFixed,
-  Map as MapIcon,
   MapPin,
 } from 'lucide-react';
 import type { LiveTrain, ParentStop, Station, StaticSubwayData, SubwayEntranceTuple } from '../types';
@@ -125,8 +124,6 @@ export function RouteNavigationView({
   liveData,
   userLocation,
   nowMs,
-  showViewOnMap,
-  onViewOnMap,
   onSelectStation,
   onTrackTrain,
   onHighlightExit,
@@ -327,22 +324,8 @@ export function RouteNavigationView({
     <div className="nav-view" id="route-navigation-view" aria-label="Step-by-step transit directions">
       {/* Trip Summary Hero (Back & Destination Name live in the unified top bar) */}
       <div className="nav-hero">
-        <div className="nav-hero-top-row">
-          <div className="nav-hero-eyebrow">
-            {destinationLabel ? `${destinationLabel} · Directions` : 'Step-by-step directions'}
-          </div>
-          {showViewOnMap && onViewOnMap && (
-            <button
-              id="btn-nav-view-on-map"
-              type="button"
-              className="view-map-btn"
-              onClick={onViewOnMap}
-              title="View highlighted route on map"
-            >
-              <MapIcon size={14} />
-              <span>Map</span>
-            </button>
-          )}
+        <div className="nav-hero-eyebrow">
+          {destinationLabel ? `${destinationLabel} · Directions` : 'Step-by-step directions'}
         </div>
         <h2 className="nav-hero-title">To {destStation.name}</h2>
 

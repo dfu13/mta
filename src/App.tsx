@@ -9,7 +9,6 @@ import {
 import {
   ArrowLeft,
   Compass,
-  List,
   LocateFixed,
   Map as MapIcon,
   MapPin,
@@ -71,7 +70,6 @@ import {
   type DestinationOption,
 } from './utils/destinations';
 import {
-  formatClockTime,
   haversineMiles,
   interpolateTrainPose,
   isWithinNycMetro,
@@ -133,7 +131,6 @@ export function App() {
     lon: number;
     label: string;
   } | null>(null);
-  const [navMapPreview, setNavMapPreview] = useState(false);
   const [fitRouteNonce, setFitRouteNonce] = useState(0);
   const [isMobileViewport, setIsMobileViewport] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth <= 780 : false
@@ -159,7 +156,6 @@ export function App() {
     const onChange = (e: MediaQueryListEvent) => {
       setIsMobileViewport(e.matches);
       if (!e.matches) {
-        setNavMapPreview(false);
         setDrawerTopPx(null);
         setIsDrawerDragging(false);
       }
@@ -381,7 +377,6 @@ export function App() {
             label: activeNavigation.destStation.name,
           });
           setActiveNavigation(null);
-          setNavMapPreview(false);
           setSelectedStationId(null);
         }
         return;
@@ -390,7 +385,6 @@ export function App() {
       const st = stationById.get(stationId);
       setSavedWindowOpen(false);
       setActiveNavigation(null);
-      setNavMapPreview(false);
       setDroppedPin(null);
       setSelectedStationId(stationId);
       setSelectedTrainId(null);
@@ -414,7 +408,6 @@ export function App() {
 
     setSavedWindowOpen(false);
     setActiveNavigation(null);
-    setNavMapPreview(false);
     setSelectedStationId(null);
     setSelectedTrainId(null);
     setMapSearchQuery('');
@@ -439,7 +432,6 @@ export function App() {
   const handleSelectPin = useCallback((pin: PinnedLocation) => {
     setSavedWindowOpen(false);
     setActiveNavigation(null);
-    setNavMapPreview(false);
     setSelectedStationId(null);
     setSelectedTrainId(null);
     setDroppedPin(pin);
@@ -460,7 +452,6 @@ export function App() {
   const handleBackFromPin = useCallback(() => {
     setSavedWindowOpen(false);
     setActiveNavigation(null);
-    setNavMapPreview(false);
     setDroppedPin(null);
   }, []);
 
@@ -468,7 +459,6 @@ export function App() {
     if (!droppedPin) return;
     setSavedWindowOpen(false);
     if (isMobileViewport) {
-      setNavMapPreview(false);
       setActiveNavigation(null);
       setDroppedPin(null);
     }
@@ -483,7 +473,6 @@ export function App() {
   const handleBackFromStop = useCallback(() => {
     setSavedWindowOpen(false);
     setActiveNavigation(null);
-    setNavMapPreview(false);
     setSelectedStationId(null);
     setDroppedPin(null);
     if (window.location.pathname !== '/') {
@@ -495,7 +484,6 @@ export function App() {
     (option: DestinationOption, destStation: Station, destinationLabel?: string) => {
       setSavedWindowOpen(false);
       setSelectedTrainId(null);
-      setNavMapPreview(false);
       // Always associate navigation with the destination location so Back returns to it
       if (isPinStationId(destStation.id)) {
         setSelectedStationId(null);
@@ -528,13 +516,11 @@ export function App() {
   );
 
   const handleBackFromNavigation = useCallback(() => {
-    setNavMapPreview(false);
     setActiveNavigation(null);
   }, []);
 
   const handleCloseNavigation = useCallback(() => {
     setSavedWindowOpen(false);
-    setNavMapPreview(false);
     setActiveNavigation(null);
     setSelectedStationId(null);
     setDroppedPin(null);
@@ -543,23 +529,11 @@ export function App() {
     }
   }, []);
 
-  const handleViewNavigationOnMap = useCallback(() => {
-    setSavedWindowOpen(false);
-    setNavMapPreview(false);
-    if (isMobileViewport) {
-      const half = Math.round(viewportHeight * 0.48);
-      const peek = Math.max(200, viewportHeight - 120);
-      setDrawerTopPx((cur) => (cur === null || cur < half - 24 ? half : peek));
-    }
-    setFitRouteNonce((n) => n + 1);
-  }, [isMobileViewport, viewportHeight]);
-
   const handleToggleSavedWindow = useCallback(() => {
     if (savedWindowOpen) {
       setSavedWindowOpen(false);
       return;
     }
-    setNavMapPreview(false);
     setActiveNavigation(null);
     setSelectedStationId(null);
     setSelectedTrainId(null);
@@ -574,7 +548,6 @@ export function App() {
     if (!selectedStation) return;
     setSavedWindowOpen(false);
     if (isMobileViewport) {
-      setNavMapPreview(false);
       setActiveNavigation(null);
       setSelectedStationId(null);
       if (window.location.pathname !== '/') {
@@ -668,7 +641,6 @@ export function App() {
     if (train) {
       setSavedWindowOpen(false);
       setActiveNavigation(null);
-      setNavMapPreview(false);
       setSelectedStationId(null);
       setDroppedPin(null);
       if (window.location.pathname !== '/') {
@@ -684,7 +656,6 @@ export function App() {
     (train: LiveTrain) => {
       setSavedWindowOpen(false);
       setActiveNavigation(null);
-      setNavMapPreview(false);
       setSelectedStationId(null);
       setDroppedPin(null);
       if (window.location.pathname !== '/') {
@@ -1196,10 +1167,8 @@ export function App() {
         ? `${updatedAgoSec}s`
         : `${Math.floor(updatedAgoSec / 60)}m`;
 
-  const isNavDrawerOpen = Boolean(activeNavigation && !(navMapPreview && isMobileViewport));
-  const isDetailDrawerOpen = Boolean(
-    (activeNavigation || selectedLocation) && !(activeNavigation && navMapPreview && isMobileViewport)
-  );
+  const isNavDrawerOpen = Boolean(activeNavigation);
+  const isDetailDrawerOpen = Boolean(activeNavigation || selectedLocation);
   const navMode: 'map' | 'favorites' | 'location' | 'navigation' = isNavDrawerOpen
     ? 'navigation'
     : selectedLocation
@@ -1555,8 +1524,6 @@ export function App() {
       {/* Map Floating Action Controls (Bottom-Right Stack: Locate, Reorient North) */}
       <div
         className={`map-fab-stack ${
-          isMobileViewport && activeNavigation && navMapPreview ? 'above-nav-bar' : ''
-        } ${
           isDrawerSplit && effectiveDrawerTop - expandedDrawerTop >= 120 ? 'above-split-sheet' : ''
         } ${isDrawerDragging ? 'dragging-sheet' : ''}`}
         style={
@@ -1597,67 +1564,12 @@ export function App() {
         </button>
       </div>
 
-      {/* Floating Route Preview Bar on Mobile when tapping "Map" from Directions */}
-      {!savedWindowOpen && activeNavigation && navMapPreview && isMobileViewport && !selectedTrain && (() => {
-        const opt = activeNavigation.option;
-        const initWalkSec = navWalkPaths?.initial?.durationSec ?? opt.originWalkSec;
-        const lastLeg = opt.legs[opt.legs.length - 1];
-        const hasFinal = Boolean(opt.alightStation && opt.finalWalkMinutes);
-        const finalSec = hasFinal
-          ? navWalkPaths?.final?.durationSec ?? opt.finalWalkSec ?? (opt.finalWalkMinutes ?? 1) * 60
-          : 0;
-        const effArrive = hasFinal ? lastLeg.arriveTime + finalSec : opt.arriveTime;
-        const totalMin = Math.max(
-          1,
-          Math.round((initWalkSec + Math.max(60, effArrive - opt.departTime)) / 60)
-        );
-        return (
-          <div className="nav-map-bar" id="nav-map-preview-bar" role="region" aria-label="Active route map preview">
-            <div className="nav-map-bar-info">
-              <div className="nav-map-bar-title">
-                To {activeNavigation.destStation.name}
-              </div>
-              <div className="nav-map-bar-meta">
-                {opt.legs.map((leg, idx) => (
-                  <RouteBullet key={`${leg.tripId}-${idx}`} routeId={leg.routeId} size="sm" />
-                ))}
-                <span>
-                  {opt.connectionTiming ? '~' : ''}
-                  {totalMin} min &middot; {formatClockTime(effArrive)}
-                </span>
-              </div>
-            </div>
-            <div className="nav-map-bar-actions">
-              <button
-                id="btn-nav-show-steps"
-                type="button"
-                className="nav-map-steps-btn"
-                onClick={() => setNavMapPreview(false)}
-              >
-                <List size={14} />
-                <span>Steps</span>
-              </button>
-              <button
-                id="btn-nav-bar-close"
-                type="button"
-                className="icon-btn"
-                onClick={handleCloseNavigation}
-                aria-label="Close directions"
-                title="Close directions"
-              >
-                <X size={16} />
-              </button>
-            </div>
-          </div>
-        );
-      })()}
-
       {/* Selected Live Train Floating Inspector (Map View) */}
       {!savedWindowOpen &&
         selectedTrain &&
         !selectedStation &&
         !droppedPin &&
-        (!activeNavigation || navMapPreview) && (
+        !activeNavigation && (
         <TrainInspector
           train={selectedTrain}
           nowMs={nowMs}
@@ -1935,8 +1847,7 @@ export function App() {
       )}
 
       {/* LOCATION DETAILS & STEP-BY-STEP NAVIGATION VIEW */}
-      {(activeNavigation || selectedLocation) &&
-        !(activeNavigation && navMapPreview && isMobileViewport) && (
+      {(activeNavigation || selectedLocation) && (
           <aside
             className={`stop-drawer-panel ${isDrawerSplit ? 'is-split' : ''} ${
               isDrawerDragging ? 'is-dragging' : ''
@@ -1990,16 +1901,7 @@ export function App() {
                 liveData={liveData}
                 userLocation={userLocation}
                 nowMs={nowMs}
-                backLabel={
-                  selectedLocation
-                    ? selectedLocation.kind === 'station'
-                      ? selectedLocation.station.name
-                      : selectedLocation.pin.label
-                    : activeNavigation.destStation.name
-                }
-                showViewOnMap={isMobileViewport}
                 onBack={handleBackFromNavigation}
-                onViewOnMap={handleViewNavigationOnMap}
                 onClose={handleCloseNavigation}
                 onSelectStation={handleSelectStation}
                 onTrackTrain={handleSelectTrainFromStop}
