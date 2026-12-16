@@ -263,7 +263,9 @@ export async function fetchPedestrianWalkMatrix(
 }
 
 const VALHALLA_ROUTE_URL = 'https://valhalla1.openstreetmap.de/route';
+const OSRM_FOOT_ROUTE_URL = 'https://routing.openstreetmap.de/routed-foot/route/v1/foot';
 const MAX_PATH_CACHE = 80;
+const ROUTE_TIMEOUT_MS = 6500;
 
 export interface PedestrianWalkPath {
   coords: [number, number][]; // [lon, lat][] following OSM streets
@@ -278,6 +280,7 @@ export interface ActiveNavWalkPaths {
 }
 
 const walkPathCache = new Map<string, PedestrianWalkPath>();
+let valhallaRouteCooldownUntilMs = 0;
 
 /**
  * Decodes Valhalla's default precision-6 encoded polyline into GeoJSON [lon, lat] pairs.
@@ -318,24 +321,33 @@ function walkPathCacheKey(fromLat: number, fromLon: number, toLat: number, toLon
   return `${fromLat.toFixed(4)},${fromLon.toFixed(4)}->${toLat.toFixed(4)},${toLon.toFixed(4)}`;
 }
 
-/**
- * Fetches an exact OSM street-grid pedestrian walking path (geometry + time + distance)
- * from Valhalla's `/route` API, cached in memory per endpoint pair.
- */
-export async function fetchPedestrianWalkPath(
+function anchorWalkCoords(
+  decoded: [number, number][],
+  fromLat: number,
+  fromLon: number,
+  toLat: number,
+  toLon: number
+): [number, number][] {
+  const coords: [number, number][] = [];
+  if (haversineMiles(fromLat, fromLon, decoded[0][1], decoded[0][0]) > 0.004) {
+    coords.push([fromLon, fromLat]);
+  }
+  coords.push(...decoded);
+  const last = decoded[decoded.length - 1];
+  if (haversineMiles(toLat, toLon, last[1], last[0]) > 0.004) {
+    coords.push([toLon, toLat]);
+  }
+  return coords;
+}
+
+async function fetchValhallaFootPath(
   fromLat: number,
   fromLon: number,
   toLat: number,
   toLon: number,
   signal?: AbortSignal
 ): Promise<PedestrianWalkPath | null> {
-  if (haversineMiles(fromLat, fromLon, toLat, toLon) < 0.015) {
-    return null;
-  }
-  const key = walkPathCacheKey(fromLat, fromLon, toLat, toLon);
-  const cached = walkPathCache.get(key);
-  if (cached) return cached;
-  if (Date.now() < errorCooldownUntilMs) return null;
+  if (Date.now() < valhallaRouteCooldownUntilMs) return null;
 
   const controller = new AbortController();
   const onParentAbort = () => controller.abort();
@@ -343,7 +355,7 @@ export async function fetchPedestrianWalkPath(
     if (signal.aborted) return null;
     signal.addEventListener('abort', onParentAbort, { once: true });
   }
-  const timer = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  const timer = window.setTimeout(() => controller.abort(), ROUTE_TIMEOUT_MS);
 
   try {
     const res = await fetch(VALHALLA_ROUTE_URL, {
@@ -352,8 +364,8 @@ export async function fetchPedestrianWalkPath(
       signal: controller.signal,
       body: JSON.stringify({
         locations: [
-          { lat: Number(fromLat.toFixed(6)), lon: Number(fromLon.toFixed(6)) },
-          { lat: Number(toLat.toFixed(6)), lon: Number(toLon.toFixed(6)) },
+          { lat: Number(fromLat.toFixed(6)), lon: Number(fromLon.toFixed(6)), radius: 50 },
+          { lat: Number(toLat.toFixed(6)), lon: Number(toLon.toFixed(6)), radius: 50 },
         ],
         costing: 'pedestrian',
         costing_options: {
@@ -366,9 +378,11 @@ export async function fetchPedestrianWalkPath(
       }),
     });
 
-    if (!res.ok) {
+    if (res.status === 429 || res.status >= 500) {
+      valhallaRouteCooldownUntilMs = Date.now() + 20_000;
       return null;
     }
+    if (!res.ok) return null;
 
     const json = (await res.json()) as {
       trip?: {
@@ -387,35 +401,114 @@ export async function fetchPedestrianWalkPath(
     const decoded = decodeValhallaPolyline6(shape);
     if (decoded.length < 2) return null;
 
-    // Anchor start & end to exact origin/station points if sidewalk snap is slightly offset
-    const coords: [number, number][] = [];
-    if (haversineMiles(fromLat, fromLon, decoded[0][1], decoded[0][0]) > 0.004) {
-      coords.push([fromLon, fromLat]);
-    }
-    coords.push(...decoded);
-    const last = decoded[decoded.length - 1];
-    if (haversineMiles(toLat, toLon, last[1], last[0]) > 0.004) {
-      coords.push([toLon, toLat]);
-    }
-
-    const result: PedestrianWalkPath = {
-      coords,
+    return {
+      coords: anchorWalkCoords(decoded, fromLat, fromLon, toLat, toLon),
       distanceMiles: Math.max(0, length),
       durationSec: Math.max(30, Math.round(time)),
     };
-
-    if (walkPathCache.size >= MAX_PATH_CACHE) {
-      const oldest = walkPathCache.keys().next().value;
-      if (oldest !== undefined) walkPathCache.delete(oldest);
-    }
-    walkPathCache.set(key, result);
-    return result;
   } catch {
     return null;
   } finally {
     window.clearTimeout(timer);
     if (signal) signal.removeEventListener('abort', onParentAbort);
   }
+}
+
+async function fetchOsrmFootPath(
+  fromLat: number,
+  fromLon: number,
+  toLat: number,
+  toLon: number,
+  signal?: AbortSignal
+): Promise<PedestrianWalkPath | null> {
+  const controller = new AbortController();
+  const onParentAbort = () => controller.abort();
+  if (signal) {
+    if (signal.aborted) return null;
+    signal.addEventListener('abort', onParentAbort, { once: true });
+  }
+  const timer = window.setTimeout(() => controller.abort(), ROUTE_TIMEOUT_MS);
+
+  try {
+    const url = `${OSRM_FOOT_ROUTE_URL}/${fromLon.toFixed(6)},${fromLat.toFixed(6)};${toLon.toFixed(6)},${toLat.toFixed(6)}?overview=full&geometries=geojson`;
+    const res = await fetch(url, { signal: controller.signal });
+    if (!res.ok) return null;
+
+    const json = (await res.json()) as {
+      code?: string;
+      routes?: Array<{
+        distance?: number;
+        duration?: number;
+        geometry?: { coordinates?: [number, number][] };
+      }>;
+    };
+
+    const route = json.routes?.[0];
+    const rawCoords = route?.geometry?.coordinates;
+    if (json.code !== 'Ok' || !route || !Array.isArray(rawCoords) || rawCoords.length < 2) {
+      return null;
+    }
+
+    const distMiles = typeof route.distance === 'number' ? route.distance / 1609.344 : 0;
+    // Use brisk ~3.1 mph pace consistent with Valhalla when OSRM foot duration is conservative
+    const durationSec =
+      distMiles > 0
+        ? Math.max(30, Math.round((distMiles / 3.1) * 3600))
+        : Math.max(30, Math.round(route.duration ?? 60));
+
+    return {
+      coords: anchorWalkCoords(rawCoords, fromLat, fromLon, toLat, toLon),
+      distanceMiles: Math.max(0, distMiles),
+      durationSec,
+    };
+  } catch {
+    return null;
+  } finally {
+    window.clearTimeout(timer);
+    if (signal) signal.removeEventListener('abort', onParentAbort);
+  }
+}
+
+/**
+ * Fetches an exact OSM street-grid pedestrian walking path (geometry + time + distance)
+ * via Valhalla `/route` with automatic fallback to OSRM Foot if Valhalla fails or rate-limits.
+ */
+export async function fetchPedestrianWalkPath(
+  fromLat: number,
+  fromLon: number,
+  toLat: number,
+  toLon: number,
+  signal?: AbortSignal
+): Promise<PedestrianWalkPath | null> {
+  const straightMiles = haversineMiles(fromLat, fromLon, toLat, toLon);
+  if (straightMiles < 0.005) {
+    // Already right at the target (~8m) — return a direct micro-segment rather than null
+    return {
+      coords: [
+        [fromLon, fromLat],
+        [toLon, toLat],
+      ],
+      distanceMiles: straightMiles,
+      durationSec: 15,
+    };
+  }
+
+  const key = walkPathCacheKey(fromLat, fromLon, toLat, toLon);
+  const cached = walkPathCache.get(key);
+  if (cached) return cached;
+
+  let result = await fetchValhallaFootPath(fromLat, fromLon, toLat, toLon, signal);
+  if (!result && !signal?.aborted) {
+    result = await fetchOsrmFootPath(fromLat, fromLon, toLat, toLon, signal);
+  }
+  if (!result) return null;
+
+  if (walkPathCache.size >= MAX_PATH_CACHE) {
+    const oldest = walkPathCache.keys().next().value;
+    if (oldest !== undefined) walkPathCache.delete(oldest);
+  }
+  walkPathCache.set(key, result);
+  return result;
 }
 
 const VALHALLA_LOCATE_URL = 'https://valhalla1.openstreetmap.de/locate';

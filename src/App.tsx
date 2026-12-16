@@ -373,8 +373,19 @@ export function App() {
       (pos) => {
         const lat = pos.coords.latitude;
         const lon = pos.coords.longitude;
+        const accuracy = pos.coords.accuracy;
         const inNyc = isWithinNycMetro(lat, lon);
-        setUserLocation({ lat, lon, accuracy: pos.coords.accuracy, simulated: false });
+        setUserLocation((prev) => {
+          if (
+            prev &&
+            !prev.simulated &&
+            haversineMiles(prev.lat, prev.lon, lat, lon) < 0.0075 && // ~12m jitter threshold
+            Math.abs((prev.accuracy ?? accuracy) - accuracy) < 15
+          ) {
+            return prev;
+          }
+          return { lat, lon, accuracy, simulated: false };
+        });
         setGeoState(inNyc ? 'granted' : 'outside');
         if (shouldFly && inNyc && !flewOnce) {
           flewOnce = true;
@@ -1039,17 +1050,30 @@ export function App() {
     return null;
   }, [selectedStation, droppedPin]);
 
+  const navUserLocationRef = useRef<UserLocation | null>(null);
+  navUserLocationRef.current = userLocation;
+  const navOriginKey = userLocation
+    ? `${userLocation.lat.toFixed(4)},${userLocation.lon.toFixed(4)}`
+    : '';
+  const lastNavTargetRef = useRef<typeof activeNavigation>(null);
+
   // Fetch real OSM street-grid walking polylines & exact durations whenever a route is opened in Navigation View
   useEffect(() => {
     if (!activeNavigation) {
+      lastNavTargetRef.current = null;
       setNavWalkPaths(null);
       return;
     }
+    const routeChanged = lastNavTargetRef.current !== activeNavigation;
+    lastNavTargetRef.current = activeNavigation;
     const { option, destStation } = activeNavigation;
+    const curUserLoc = navUserLocationRef.current;
     const stopsMap = staticData?.stops;
     const controller = new AbortController();
     let cancelled = false;
-    setNavWalkPaths(null);
+    if (routeChanged) {
+      setNavWalkPaths(null);
+    }
 
     const resolveStopCoord = (parentId: string | undefined, st: Station | undefined) => {
       if (parentId && stopsMap?.[parentId]) {
@@ -1059,11 +1083,10 @@ export function App() {
     };
 
     const run = async () => {
-      const next: ActiveNavWalkPaths = { transfers: {} };
       const tasks: Promise<void>[] = [];
 
       // 1. Initial walk: userLocation -> closest entry-allowed subway entrance (fallback to exact boarding platform)
-      if (userLocation) {
+      if (curUserLoc) {
         const firstLeg = option.legs[0];
         const boardPlat =
           (firstLeg?.fromParentStopId && stopsMap?.[firstLeg.fromParentStopId]
@@ -1072,7 +1095,7 @@ export function App() {
                 lon: stopsMap[firstLeg.fromParentStopId].lon,
               }
             : null) ??
-          closestPlatformToPoint(option.originStation, userLocation.lat, userLocation.lon);
+          closestPlatformToPoint(option.originStation, curUserLoc.lat, curUserLoc.lon);
         const originEntClusters = firstLeg
           ? clusterStationExits(firstLeg.fromStationId, staticData?.entrances, {
               entryOnly: true,
@@ -1082,19 +1105,25 @@ export function App() {
           : [];
         const bestOriginEnt = pickClosestCluster(
           originEntClusters,
-          userLocation.lat,
-          userLocation.lon
+          curUserLoc.lat,
+          curUserLoc.lon
         );
         const walkTarget = bestOriginEnt ?? boardPlat;
         tasks.push(
           fetchPedestrianWalkPath(
-            userLocation.lat,
-            userLocation.lon,
+            curUserLoc.lat,
+            curUserLoc.lon,
             walkTarget.lat,
             walkTarget.lon,
             controller.signal
           ).then((p) => {
-            if (p) next.initial = p;
+            if (!cancelled && p) {
+              setNavWalkPaths((prev) => ({
+                transfers: prev?.transfers ?? {},
+                final: prev?.final,
+                initial: p,
+              }));
+            }
           })
         );
       }
@@ -1119,6 +1148,7 @@ export function App() {
         if (leg.toStationId === nextLeg.fromStationId && !leg.toParentStopId && !nextLeg.fromParentStopId) {
           continue;
         }
+        const legIdx = i;
         tasks.push(
           fetchPedestrianWalkPath(
             fromCoord.lat,
@@ -1127,7 +1157,13 @@ export function App() {
             toCoord.lon,
             controller.signal
           ).then((p) => {
-            if (p) next.transfers[i] = p;
+            if (!cancelled && p) {
+              setNavWalkPaths((prev) => ({
+                initial: prev?.initial,
+                final: prev?.final,
+                transfers: { ...(prev?.transfers ?? {}), [legIdx]: p },
+              }));
+            }
           })
         );
       }
@@ -1158,15 +1194,18 @@ export function App() {
             destPlat.lon,
             controller.signal
           ).then((p) => {
-            if (p) next.final = p;
+            if (!cancelled && p) {
+              setNavWalkPaths((prev) => ({
+                initial: prev?.initial,
+                transfers: prev?.transfers ?? {},
+                final: p,
+              }));
+            }
           })
         );
       }
 
       await Promise.all(tasks);
-      if (!cancelled) {
-        setNavWalkPaths(next);
-      }
     };
 
     void run();
@@ -1174,7 +1213,7 @@ export function App() {
       cancelled = true;
       controller.abort();
     };
-  }, [activeNavigation, userLocation, stationById, staticData?.stops, staticData?.entrances]);
+  }, [activeNavigation, navOriginKey, stationById, staticData?.stops, staticData?.entrances]);
 
   const updatedAgoSec = liveData ? Math.max(0, Math.floor((nowMs - liveData.updatedAt) / 1000)) : null;
   const isFeedStale = Boolean(updatedAgoSec !== null && updatedAgoSec > 45);
