@@ -45,6 +45,7 @@ interface SubwayMapProps {
     zoom?: number;
     bearing?: number;
     pitch?: number;
+    noSidebarPadding?: boolean;
     nonce: number;
   } | null;
   onSelectStation: (stationId: string) => void;
@@ -964,6 +965,20 @@ export function SubwayMap({
 
       // 5. Live trains (rendered on top of clickable station logo + name labels)
       map.addLayer({
+        id: 'live-trains-selected-ring',
+        type: 'circle',
+        source: 'live-trains',
+        filter: ['==', ['get', 'isSelected'], 1],
+        paint: {
+          'circle-radius': ['interpolate', ['linear'], ['zoom'], 10, 14, 13, 19, 16, 24],
+          'circle-color': 'rgba(0, 98, 207, 0.22)',
+          'circle-stroke-color': '#0062CF',
+          'circle-stroke-width': 2.6,
+          'circle-stroke-opacity': 0.95,
+        },
+      });
+
+      map.addLayer({
         id: 'live-trains-arrows',
         type: 'symbol',
         source: 'live-trains',
@@ -983,7 +998,17 @@ export function SubwayMap({
         source: 'live-trains',
         layout: {
           'icon-image': ['get', 'sprite'],
-          'icon-size': ['interpolate', ['linear'], ['zoom'], 10, 0.46, 12.5, 0.66, 15, 0.84],
+          'icon-size': [
+            'interpolate',
+            ['linear'],
+            ['zoom'],
+            10,
+            ['case', ['==', ['get', 'isSelected'], 1], 0.58, 0.46],
+            12.5,
+            ['case', ['==', ['get', 'isSelected'], 1], 0.8, 0.66],
+            15,
+            ['case', ['==', ['get', 'isSelected'], 1], 1.0, 0.84],
+          ],
           'icon-allow-overlap': true,
           'icon-ignore-placement': true,
         },
@@ -1458,11 +1483,16 @@ export function SubwayMap({
       ...(flyRequest.bearing !== undefined ? { bearing: flyRequest.bearing } : {}),
       ...(flyRequest.pitch !== undefined ? { pitch: flyRequest.pitch } : {}),
       padding:
-        isDesktop && (selectedStationId || droppedPin || activeRoute)
+        isDesktop && !flyRequest.noSidebarPadding && (selectedStationId || droppedPin || activeRoute)
           ? { left: 420, right: 32, top: 80, bottom: 32 }
           : !isDesktop && (selectedStationId || droppedPin || activeRoute)
-            ? { left: 20, right: 20, top: 76, bottom: safeMobileBottom }
-            : { left: 20, right: 20, top: 80, bottom: 80 },
+            ? {
+                left: 20,
+                right: 20,
+                top: 76,
+                bottom: flyRequest.noSidebarPadding ? 140 : safeMobileBottom,
+              }
+            : { left: 20, right: 20, top: 80, bottom: 96 },
       duration: 700,
       essential: true,
     });

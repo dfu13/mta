@@ -6,6 +6,7 @@ import { formatClockTime, formatMinutesAway } from '../utils/transit';
 interface TrainInspectorProps {
   train: LiveTrain;
   nowMs: number;
+  raisedForNavBar?: boolean;
   onClose: () => void;
   onSelectStation: (stationId: string) => void;
 }
@@ -13,6 +14,7 @@ interface TrainInspectorProps {
 export function TrainInspector({
   train,
   nowMs,
+  raisedForNavBar = false,
   onClose,
   onSelectStation,
 }: TrainInspectorProps) {
@@ -24,7 +26,11 @@ export function TrainInspector({
         : `In transit to ${train.nextStationName}`;
 
   return (
-    <aside className="train-inspector" id="train-inspector-card" aria-label="Selected train details">
+    <aside
+      className={`train-inspector ${raisedForNavBar ? 'with-nav-collapsed' : ''}`}
+      id="train-inspector-card"
+      aria-label="Selected train details"
+    >
       <div className="train-inspector-head">
         <div className="train-inspector-title">
           <RouteBullet routeId={train.routeId} size="lg" />

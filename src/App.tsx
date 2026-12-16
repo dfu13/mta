@@ -125,6 +125,7 @@ export function App() {
     destStation: Station;
     destinationLabel?: string;
   } | null>(null);
+  const [isDesktopNavCollapsed, setIsDesktopNavCollapsed] = useState(false);
   const [navWalkPaths, setNavWalkPaths] = useState<ActiveNavWalkPaths | null>(null);
   const [highlightedExit, setHighlightedExit] = useState<{
     lat: number;
@@ -189,6 +190,7 @@ export function App() {
     zoom?: number;
     bearing?: number;
     pitch?: number;
+    noSidebarPadding?: boolean;
     nonce: number;
   } | null>(null);
 
@@ -675,20 +677,49 @@ export function App() {
     });
   }, []);
 
-  const handleSelectTrain = useCallback((train: LiveTrain | null) => {
-    if (train) {
+  const handleTrackTrainInNavigation = useCallback(
+    (train: LiveTrain) => {
       setSavedWindowOpen(false);
-      setActiveNavigation(null);
-      setSelectedStationId(null);
-      setDroppedPin(null);
-      if (window.location.pathname !== '/') {
-        window.history.pushState({}, '', '/');
-      }
       setSelectedTrainId(train.tripId);
-    } else {
-      setSelectedTrainId(null);
-    }
-  }, []);
+      if (window.innerWidth <= 780) {
+        // Clamped cleanly to peekDrawerTop by effectiveDrawerTop
+        setDrawerTopPx(window.innerHeight);
+      } else {
+        setIsDesktopNavCollapsed(true);
+      }
+      const { coords } = interpolateTrainPose(train, Date.now() / 1000, staticData);
+      setFlyRequest({
+        lat: coords[1],
+        lon: coords[0],
+        zoom: 14.8,
+        noSidebarPadding: true,
+        nonce: Date.now(),
+      });
+    },
+    [staticData]
+  );
+
+  const handleSelectTrain = useCallback(
+    (train: LiveTrain | null) => {
+      if (train) {
+        if (activeNavigation) {
+          handleTrackTrainInNavigation(train);
+          return;
+        }
+        setSavedWindowOpen(false);
+        setActiveNavigation(null);
+        setSelectedStationId(null);
+        setDroppedPin(null);
+        if (window.location.pathname !== '/') {
+          window.history.pushState({}, '', '/');
+        }
+        setSelectedTrainId(train.tripId);
+      } else {
+        setSelectedTrainId(null);
+      }
+    },
+    [activeNavigation, handleTrackTrainInNavigation]
+  );
 
   const handleSelectTrainFromStop = useCallback(
     (train: LiveTrain) => {
@@ -1243,6 +1274,10 @@ export function App() {
     }
   }, [isDetailDrawerOpen]);
 
+  useEffect(() => {
+    setIsDesktopNavCollapsed(false);
+  }, [activeNavigation]);
+
   const topNavBottom = topNavRef.current?.getBoundingClientRect().bottom;
   const expandedDrawerTop =
     topNavBottom && topNavBottom > 30 ? Math.round(topNavBottom + 8) : 60;
@@ -1254,6 +1289,10 @@ export function App() {
       : Math.max(expandedDrawerTop, Math.min(peekDrawerTop, drawerTopPx));
   const isDrawerSplit =
     isMobileViewport && isDetailDrawerOpen && effectiveDrawerTop > expandedDrawerTop + 6;
+  const isMobileNavPeeked =
+    isMobileViewport && isNavDrawerOpen && effectiveDrawerTop >= peekDrawerTop - 24;
+  const isNavPaneCollapsed =
+    isNavDrawerOpen && (isMobileViewport ? isMobileNavPeeked : isDesktopNavCollapsed);
   const mobileSheetHeight =
     isMobileViewport && isDetailDrawerOpen
       ? Math.max(0, viewportHeight - effectiveDrawerTop)
@@ -1624,15 +1663,15 @@ export function App() {
         </button>
       </div>
 
-      {/* Selected Live Train Floating Inspector (Map View) */}
+      {/* Selected Live Train Floating Inspector (Map View or Collapsed Navigation) */}
       {!savedWindowOpen &&
         selectedTrain &&
-        !selectedStation &&
-        !droppedPin &&
-        !activeNavigation && (
+        ((!selectedStation && !droppedPin && !activeNavigation) ||
+          (Boolean(activeNavigation) && isNavPaneCollapsed)) && (
         <TrainInspector
           train={selectedTrain}
           nowMs={nowMs}
+          raisedForNavBar={Boolean(activeNavigation)}
           onClose={() => setSelectedTrainId(null)}
           onSelectStation={handleSelectStation}
         />
@@ -1894,7 +1933,7 @@ export function App() {
           <aside
             className={`stop-drawer-panel ${isDrawerSplit ? 'is-split' : ''} ${
               isDrawerDragging ? 'is-dragging' : ''
-            }`}
+            } ${!isMobileViewport && isNavPaneCollapsed ? 'is-desktop-collapsed' : ''}`}
             style={isMobileViewport ? { top: `${effectiveDrawerTop}px` } : undefined}
             aria-label={activeNavigation ? 'Step-by-Step Directions' : 'Location Details'}
           >
@@ -1944,10 +1983,19 @@ export function App() {
                 liveData={liveData}
                 userLocation={userLocation}
                 nowMs={nowMs}
+                isCollapsed={isNavPaneCollapsed}
+                canCollapse={!isMobileViewport}
+                onToggleCollapse={() => {
+                  if (isMobileViewport) {
+                    setDrawerTopPx(isMobileNavPeeked ? null : peekDrawerTop);
+                  } else {
+                    setIsDesktopNavCollapsed((c) => !c);
+                  }
+                }}
                 onBack={handleBackFromNavigation}
                 onClose={handleCloseNavigation}
                 onSelectStation={handleSelectStation}
-                onTrackTrain={handleSelectTrainFromStop}
+                onTrackTrain={handleTrackTrainInNavigation}
                 onHighlightExit={setHighlightedExit}
               />
             ) : selectedLocation ? (

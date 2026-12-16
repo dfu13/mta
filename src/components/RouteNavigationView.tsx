@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
+  Check,
   ChevronDown,
   ChevronRight,
   ChevronUp,
@@ -9,6 +10,7 @@ import {
   Footprints,
   LocateFixed,
   MapPin,
+  TrainFront,
 } from 'lucide-react';
 import type { LiveTrain, ParentStop, Station, StaticSubwayData, SubwayEntranceTuple } from '../types';
 import type { LiveClientSnapshot } from '../services/mtaClient';
@@ -31,6 +33,8 @@ import {
   formatClockTime,
   formatDistance,
   formatMinutesAway,
+  haversineMiles,
+  interpolateTrainPose,
   ROUTE_COLORS,
 } from '../utils/transit';
 import { RouteBullet } from './RouteBullet';
@@ -51,6 +55,9 @@ interface RouteNavigationViewProps {
   nowMs: number;
   backLabel?: string;
   showViewOnMap?: boolean;
+  isCollapsed?: boolean;
+  canCollapse?: boolean;
+  onToggleCollapse?: () => void;
   onBack?: () => void;
   onViewOnMap?: () => void;
   onClose?: () => void;
@@ -124,6 +131,9 @@ export function RouteNavigationView({
   liveData,
   userLocation,
   nowMs,
+  isCollapsed = false,
+  canCollapse = false,
+  onToggleCollapse,
   onSelectStation,
   onTrackTrain,
   onHighlightExit,
@@ -131,10 +141,35 @@ export function RouteNavigationView({
   const [expandedLegs, setExpandedLegs] = useState<Record<number, boolean>>({});
   const [selectedDestExitId, setSelectedDestExitId] = useState<string | null>(null);
   const [exitNames, setExitNames] = useState<Record<string, string>>({});
+  const [boardedLeg, setBoardedLeg] = useState<{
+    legIndex: number;
+    source: 'manual' | 'auto';
+  } | null>(null);
+
+  const dismissedAutoLegsRef = useRef<Set<number>>(new Set());
+  const gpsHistoryRef = useRef<
+    Array<{ lat: number; lon: number; tsMs: number; accuracy: number }>
+  >([]);
+  const autoConfirmCountRef = useRef<Record<number, number>>({});
 
   useEffect(() => {
     setSelectedDestExitId(null);
+    setBoardedLeg(null);
+    dismissedAutoLegsRef.current.clear();
+    gpsHistoryRef.current = [];
+    autoConfirmCountRef.current = {};
   }, [option]);
+
+  const toggleBoardedLeg = (legIdx: number) => {
+    setBoardedLeg((prev) => {
+      if (prev && prev.legIndex === legIdx) {
+        dismissedAutoLegsRef.current.add(legIdx);
+        return null;
+      }
+      dismissedAutoLegsRef.current.delete(legIdx);
+      return { legIndex: legIdx, source: 'manual' };
+    });
+  };
 
   const guidance = useMemo(
     () =>
@@ -245,26 +280,118 @@ export function RouteNavigationView({
     return map;
   }, [liveData]);
 
-  const findLiveTrainForLeg = (leg: RouteLeg): LiveTrain | null => {
-    const exact = liveTrainByTripId.get(leg.tripId);
-    if (exact) return exact;
-    if (leg.routeId.startsWith('PATH') && leg.timing !== 'scheduled' && liveData) {
-      let best: LiveTrain | null = null;
-      let bestDiff = 95;
-      for (const tr of liveData.trains) {
-        if (tr.routeId !== leg.routeId) continue;
-        const stopMatch = tr.upcomingStops.find((s) => s.stationId === leg.fromStationId);
-        if (!stopMatch) continue;
-        const diff = Math.abs(stopMatch.arrivalTime - leg.departTime);
-        if (diff <= bestDiff) {
-          bestDiff = diff;
-          best = tr;
+  const legLiveTrains = useMemo(() => {
+    const resolveForLeg = (leg: RouteLeg): LiveTrain | null => {
+      const exact = liveTrainByTripId.get(leg.tripId);
+      if (exact) return exact;
+      if (leg.routeId.startsWith('PATH') && leg.timing !== 'scheduled' && liveData) {
+        let best: LiveTrain | null = null;
+        let bestDiff = 95;
+        for (const tr of liveData.trains) {
+          if (tr.routeId !== leg.routeId) continue;
+          const stopMatch = tr.upcomingStops.find((s) => s.stationId === leg.fromStationId);
+          if (!stopMatch) continue;
+          const diff = Math.abs(stopMatch.arrivalTime - leg.departTime);
+          if (diff <= bestDiff) {
+            bestDiff = diff;
+            best = tr;
+          }
         }
+        return best;
       }
-      return best;
+      return null;
+    };
+    return option.legs.map(resolveForLeg);
+  }, [option.legs, liveTrainByTripId, liveData]);
+
+  // Auto-detect when the user's real GPS is moving along with one of the trip's live trains
+  useEffect(() => {
+    if (!userLocation || userLocation.simulated || !liveData || !staticData) return;
+    const acc = userLocation.accuracy ?? 40;
+    if (acc > 250) return;
+
+    const now = Date.now();
+    const hist = gpsHistoryRef.current;
+    const prevSample = hist[hist.length - 1];
+    const movedSinceLastM = prevSample
+      ? haversineMiles(prevSample.lat, prevSample.lon, userLocation.lat, userLocation.lon) * 1609.344
+      : Number.POSITIVE_INFINITY;
+
+    if (!prevSample || now - prevSample.tsMs >= 3500 || movedSinceLastM >= 25) {
+      hist.push({ lat: userLocation.lat, lon: userLocation.lon, tsMs: now, accuracy: acc });
+      // Keep samples within the last 90 seconds
+      while (hist.length > 0 && now - hist[0].tsMs > 90_000) {
+        hist.shift();
+      }
+      if (hist.length > 10) hist.splice(0, hist.length - 10);
     }
-    return null;
-  };
+
+    if (hist.length < 2) return;
+    const latest = hist[hist.length - 1];
+    // Pick an earlier sample at least 8 seconds before latest (preferring 12-35s window)
+    let baseline = hist[0];
+    for (let i = hist.length - 2; i >= 0; i--) {
+      const dt = (latest.tsMs - hist[i].tsMs) / 1000;
+      if (dt >= 8) {
+        baseline = hist[i];
+        if (dt >= 14) break;
+      }
+    }
+    const dtSec = (latest.tsMs - baseline.tsMs) / 1000;
+    if (dtSec < 8) return;
+
+    const userMovedM =
+      haversineMiles(baseline.lat, baseline.lon, latest.lat, latest.lon) * 1609.344;
+    const userSpeedMps = userMovedM / dtSec;
+    // Must be moving faster than typical walking speed (> ~7.2 mph) over >= 110m
+    if (userMovedM < 110 || userSpeedMps < 3.2) return;
+
+    const cosLat = Math.cos(((baseline.lat + latest.lat) * 0.5 * Math.PI) / 180);
+    const dx = (latest.lon - baseline.lon) * cosLat;
+    const dy = latest.lat - baseline.lat;
+    const dLen = Math.hypot(dx, dy);
+    if (dLen < 1e-7) return;
+    const ux = dx / dLen;
+    const uy = dy / dLen;
+
+    const curSec = Math.floor(now / 1000);
+    for (let legIdx = 0; legIdx < option.legs.length; legIdx++) {
+      if (dismissedAutoLegsRef.current.has(legIdx)) continue;
+      if (boardedLeg && boardedLeg.legIndex >= legIdx) continue;
+      const leg = option.legs[legIdx];
+      const tr = legLiveTrains[legIdx];
+      if (!tr) continue;
+      if (curSec < leg.departTime - 120 || curSec > leg.arriveTime + 240) continue;
+
+      const pose = interpolateTrainPose(tr, curSec, staticData);
+      const distToTrainM =
+        haversineMiles(latest.lat, latest.lon, pose.coords[1], pose.coords[0]) * 1609.344;
+      const maxTrainDistM = Math.max(280, acc * 1.5);
+
+      const bearingRad = (pose.bearing * Math.PI) / 180;
+      const tx = Math.sin(bearingRad);
+      const ty = Math.cos(bearingRad);
+      const headingDot = ux * tx + uy * ty;
+
+      const toSt = allStationsById.get(leg.toStationId);
+      const makingProgress = toSt
+        ? haversineMiles(latest.lat, latest.lon, toSt.lat, toSt.lon) * 1609.344 <
+          haversineMiles(baseline.lat, baseline.lon, toSt.lat, toSt.lon) * 1609.344 - 40
+        : true;
+
+      if (distToTrainM <= maxTrainDistM && headingDot >= 0.35 && makingProgress) {
+        const nextCount = (autoConfirmCountRef.current[legIdx] ?? 0) + 1;
+        autoConfirmCountRef.current[legIdx] = nextCount;
+        const strongFix = userMovedM >= 220 && userSpeedMps >= 5.5 && distToTrainM <= 260;
+        if (nextCount >= 2 || strongFix) {
+          setBoardedLeg({ legIndex: legIdx, source: 'auto' });
+          break;
+        }
+      } else {
+        autoConfirmCountRef.current[legIdx] = 0;
+      }
+    }
+  }, [userLocation, liveData, staticData, option.legs, legLiveTrains, allStationsById, boardedLeg]);
 
   // Refine walk durations & distances with exact street-grid Valhalla /route results once resolved
   const initialWalkSec = walkPaths?.initial?.durationSec ?? option.originWalkSec;
@@ -280,11 +407,82 @@ export function RouteNavigationView({
     ? walkPaths?.final?.distanceMiles ?? option.finalWalkMiles
     : undefined;
   const finalWalkMin = hasFinalWalk ? Math.max(1, Math.round(finalWalkSec / 60)) : 0;
-  const effectiveArriveTime = hasFinalWalk
-    ? lastLeg.arriveTime + finalWalkSec
-    : option.arriveTime;
 
   const nowSec = Math.floor(nowMs / 1000);
+
+  // Compute live onboard progress whenever the user is riding a leg
+  const onboardInfo = useMemo(() => {
+    if (!boardedLeg) return null;
+    const legIdx = boardedLeg.legIndex;
+    const leg = option.legs[legIdx];
+    if (!leg) return null;
+    const tr = legLiveTrains[legIdx];
+    const destStopIdx = tr
+      ? tr.upcomingStops.findIndex((s) => s.stationId === leg.toStationId)
+      : -1;
+    const destStopEntry = destStopIdx >= 0 && tr ? tr.upcomingStops[destStopIdx] : null;
+    const liveArriveSec = destStopEntry ? destStopEntry.arrivalTime : leg.arriveTime;
+
+    let stopsRemaining = 0;
+    let nextStopName: string | null = null;
+    let passedStationIds = new Set<string>();
+    let nextStopStationId: string | null = null;
+
+    if (tr && destStopIdx >= 0) {
+      stopsRemaining = destStopIdx + 1;
+      const upcoming0 = tr.upcomingStops[0];
+      nextStopName = upcoming0?.name ?? leg.toStationName;
+      nextStopStationId = upcoming0?.stationId ?? null;
+      const upcomingIds = new Set(tr.upcomingStops.map((s) => s.stationId));
+      for (const st of leg.stops ?? []) {
+        if (!upcomingIds.has(st.stationId)) {
+          passedStationIds.add(st.stationId);
+        }
+      }
+    } else if (leg.stops && leg.stops.length > 0) {
+      const remaining = leg.stops.filter((s) => s.arrivalTime > nowSec - 15);
+      stopsRemaining = remaining.length;
+      nextStopName = remaining[0]?.stationName ?? leg.toStationName;
+      nextStopStationId = remaining[0]?.stationId ?? null;
+      for (const st of leg.stops) {
+        if (st.arrivalTime <= nowSec - 15) {
+          passedStationIds.add(st.stationId);
+        }
+      }
+    } else {
+      stopsRemaining = nowSec >= liveArriveSec ? 0 : Math.max(1, leg.stopCount);
+      nextStopName = leg.toStationName;
+    }
+
+    const arrivedAtLegEnd =
+      nowSec >= liveArriveSec + 15 ||
+      (Boolean(tr) && destStopIdx === -1 && nowSec >= leg.departTime + 45);
+    const minLeft = Math.max(0, Math.round((liveArriveSec - nowSec) / 60));
+    const nextLeg = legIdx < option.legs.length - 1 ? option.legs[legIdx + 1] : null;
+
+    return {
+      legIdx,
+      leg,
+      train: tr,
+      liveArriveSec,
+      stopsRemaining,
+      nextStopName,
+      nextStopStationId,
+      passedStationIds,
+      arrivedAtLegEnd,
+      minLeft,
+      nextLeg,
+      source: boardedLeg.source,
+    };
+  }, [boardedLeg, option.legs, legLiveTrains, nowSec]);
+
+  const effectiveArriveTime = useMemo(() => {
+    if (onboardInfo && onboardInfo.legIdx === lastLegIdx) {
+      return hasFinalWalk ? onboardInfo.liveArriveSec + finalWalkSec : onboardInfo.liveArriveSec;
+    }
+    return hasFinalWalk ? lastLeg.arriveTime + finalWalkSec : option.arriveTime;
+  }, [onboardInfo, lastLegIdx, hasFinalWalk, finalWalkSec, lastLeg.arriveTime, option.arriveTime]);
+
   const leaveInSec = option.departTime - initialWalkSec - nowSec;
   const totalWithWalkMin = Math.max(
     1,
@@ -292,42 +490,148 @@ export function RouteNavigationView({
   );
   const transferCount = Math.max(0, option.legs.length - 1);
 
-  let leaveTone: 'now' | 'upcoming' | 'hurry' | 'departed';
+  let leaveTone: 'now' | 'upcoming' | 'hurry' | 'departed' | 'onboard';
   let leaveHeadline: string;
   let leaveDetail: string;
+  let bannerBoardLegIdx: number | null = null;
 
-  if (option.departTime < nowSec - 25) {
+  if (onboardInfo) {
+    const routeLabel = ROUTE_COLORS[onboardInfo.leg.routeId]?.label ?? onboardInfo.leg.routeId;
+    if (onboardInfo.arrivedAtLegEnd && onboardInfo.nextLeg) {
+      const nextRouteLabel =
+        ROUTE_COLORS[onboardInfo.nextLeg.routeId]?.label ?? onboardInfo.nextLeg.routeId;
+      const nextDepMin = Math.round((onboardInfo.nextLeg.departTime - nowSec) / 60);
+      if (onboardInfo.nextLeg.departTime < nowSec - 25) {
+        leaveTone = 'departed';
+        leaveHeadline = `Next ${nextRouteLabel} train may have departed`;
+        leaveDetail = `Scheduled to leave ${onboardInfo.nextLeg.fromStationName} at ${formatClockTime(onboardInfo.nextLeg.departTime)}`;
+      } else if (nextDepMin <= 2) {
+        leaveTone = 'now';
+        leaveHeadline = `Transfer to ${nextRouteLabel} train now`;
+        leaveDetail = `Leaves ${onboardInfo.nextLeg.fromStationName} at ${formatClockTime(onboardInfo.nextLeg.departTime)}`;
+      } else {
+        leaveTone = 'upcoming';
+        leaveHeadline = `Transfer to ${nextRouteLabel} · in ${nextDepMin} min`;
+        leaveDetail = `At ${onboardInfo.nextLeg.fromStationName} (${formatClockTime(onboardInfo.nextLeg.departTime)})`;
+      }
+      bannerBoardLegIdx = onboardInfo.legIdx + 1;
+    } else if (onboardInfo.arrivedAtLegEnd) {
+      leaveTone = 'onboard';
+      if (hasFinalWalk && option.alightStation) {
+        leaveHeadline = `Exit at ${option.alightStation.name}`;
+        leaveDetail = `Walk ${finalWalkMin} min to ${destStation.name}`;
+      } else {
+        leaveHeadline = `Arrived at ${destStation.name}`;
+        leaveDetail = 'Exit the train here';
+      }
+    } else {
+      leaveTone = 'onboard';
+      const stopWord = onboardInfo.stopsRemaining === 1 ? 'stop' : 'stops';
+      leaveHeadline =
+        onboardInfo.stopsRemaining <= 1
+          ? `Next stop: Exit at ${onboardInfo.leg.toStationName}`
+          : `On the ${routeLabel} train · ${onboardInfo.stopsRemaining} ${stopWord} left`;
+      const etaLabel =
+        onboardInfo.minLeft <= 0 ? 'arriving now' : `in ${onboardInfo.minLeft} min`;
+      leaveDetail =
+        onboardInfo.nextStopName && onboardInfo.nextStopName !== onboardInfo.leg.toStationName
+          ? `Next: ${onboardInfo.nextStopName} · Exit ${onboardInfo.leg.toStationName} ${formatClockTime(onboardInfo.liveArriveSec)} (${etaLabel})`
+          : `Arrive ${onboardInfo.leg.toStationName} ${formatClockTime(onboardInfo.liveArriveSec)} (${etaLabel})`;
+    }
+  } else if (option.departTime < nowSec - 25) {
     leaveTone = 'departed';
     leaveHeadline = 'First train may have departed';
     leaveDetail = `Scheduled to leave ${option.originStation.name} at ${formatClockTime(option.departTime)}`;
+    bannerBoardLegIdx = 0;
   } else if (leaveInSec > 90) {
     const leaveMin = Math.round(leaveInSec / 60);
     leaveTone = 'upcoming';
     leaveHeadline = `Leave in ${leaveMin} min`;
     leaveDetail = `${initialWalkMin} min walk to catch the ${formatClockTime(option.departTime)} train`;
+    if (option.departTime - nowSec <= 240) bannerBoardLegIdx = 0;
   } else if (leaveInSec >= -45) {
     leaveTone = 'now';
     leaveHeadline = 'Leave now';
     leaveDetail = `${initialWalkMin} min walk to catch the ${formatClockTime(option.departTime)} train`;
+    bannerBoardLegIdx = 0;
   } else {
     const depMin = Math.max(1, Math.round((option.departTime - nowSec) / 60));
     leaveTone = 'hurry';
     leaveHeadline = `Tight connection · leaves in ${depMin} min`;
     leaveDetail = `${initialWalkMin} min walk to ${option.originStation.name}`;
+    bannerBoardLegIdx = 0;
   }
 
   const toggleStops = (idx: number) => {
     setExpandedLegs((prev) => ({ ...prev, [idx]: !prev[idx] }));
   };
 
+  if (isCollapsed) {
+    return (
+      <div
+        className="nav-collapsed-bar"
+        id="route-navigation-collapsed"
+        role="button"
+        tabIndex={0}
+        onClick={onToggleCollapse}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            onToggleCollapse?.();
+          }
+        }}
+        aria-label="Expand step-by-step directions"
+      >
+        <div className="nav-collapsed-left">
+          <div className="nav-collapsed-top">
+            <div className="nav-collapsed-bullets">
+              {option.legs.map((leg, idx) => (
+                <span key={`${leg.tripId}-${idx}`} className="nav-chain-step">
+                  {idx > 0 && <ChevronRight size={11} className="dest-itin-chevron" aria-hidden="true" />}
+                  <RouteBullet routeId={leg.routeId} size="sm" />
+                </span>
+              ))}
+            </div>
+            <span className={`nav-collapsed-status tone-${leaveTone}`}>
+              {leaveHeadline}
+            </span>
+          </div>
+          <div className="nav-collapsed-sub">
+            To {destStation.name} &middot; {option.connectionTiming ? '~Arrive' : 'Arrive'}{' '}
+            {formatClockTime(effectiveArriveTime)}
+          </div>
+        </div>
+        <span className="nav-collapsed-expand" aria-hidden="true">
+          <ChevronUp size={16} />
+        </span>
+      </div>
+    );
+  }
+
   return (
     <div className="nav-view" id="route-navigation-view" aria-label="Step-by-step transit directions">
       {/* Trip Summary Hero (Back & Destination Name live in the unified top bar) */}
       <div className="nav-hero">
-        <div className="nav-hero-eyebrow">
-          {destinationLabel ? `${destinationLabel} · Directions` : 'Step-by-step directions'}
+        <div className="nav-hero-top-row">
+          <div>
+            <div className="nav-hero-eyebrow">
+              {destinationLabel ? `${destinationLabel} · Directions` : 'Step-by-step directions'}
+            </div>
+            <h2 className="nav-hero-title">To {destStation.name}</h2>
+          </div>
+          {canCollapse && onToggleCollapse && (
+            <button
+              type="button"
+              id="btn-collapse-nav"
+              className="nav-collapse-btn"
+              onClick={onToggleCollapse}
+              title="Minimize directions to view map"
+              aria-label="Minimize directions to view map"
+            >
+              <ChevronDown size={16} />
+            </button>
+          )}
         </div>
-        <h2 className="nav-hero-title">To {destStation.name}</h2>
 
         <div className="nav-hero-chain">
           <span className="nav-chain-walk" title={`${initialWalkMin} min walk to ${option.originStation.name}`}>
@@ -358,12 +662,14 @@ export function RouteNavigationView({
           <span className="nav-metric-pill strong">
             <Clock size={12} />
             <span>
-              {option.connectionTiming ? '~' : ''}
-              {totalWithWalkMin} min total
+              {onboardInfo && !onboardInfo.arrivedAtLegEnd
+                ? `${Math.max(1, Math.round((effectiveArriveTime - nowSec) / 60))} min left`
+                : `${option.connectionTiming ? '~' : ''}${totalWithWalkMin} min total`}
             </span>
           </span>
           <span className="nav-metric-pill">
-            {option.connectionTiming ? '~Arrive' : 'Arrive'} {formatClockTime(effectiveArriveTime)}
+            {option.connectionTiming && !onboardInfo ? '~Arrive' : 'Arrive'}{' '}
+            {formatClockTime(effectiveArriveTime)}
           </span>
           <span className="nav-metric-pill">
             {transferCount === 0
@@ -377,8 +683,47 @@ export function RouteNavigationView({
         <div className={`nav-leave-banner tone-${leaveTone}`}>
           <span className="nav-leave-dot" aria-hidden="true" />
           <div className="nav-leave-copy">
-            <div className="nav-leave-head">{leaveHeadline}</div>
+            <div className="nav-leave-head">
+              <span>{leaveHeadline}</span>
+              {onboardInfo && onboardInfo.source === 'auto' && !onboardInfo.arrivedAtLegEnd && (
+                <span className="nav-auto-badge">Auto-detected</span>
+              )}
+            </div>
             <div className="nav-leave-sub">{leaveDetail}</div>
+            {(bannerBoardLegIdx !== null || (onboardInfo && !onboardInfo.arrivedAtLegEnd)) && (
+              <div className="nav-banner-actions">
+                {bannerBoardLegIdx !== null && (
+                  <button
+                    type="button"
+                    id="btn-banner-on-train"
+                    className="nav-banner-action-btn primary"
+                    onClick={() => toggleBoardedLeg(bannerBoardLegIdx!)}
+                  >
+                    <TrainFront size={12} />
+                    <span>I&rsquo;m on this train</span>
+                  </button>
+                )}
+                {onboardInfo && !onboardInfo.arrivedAtLegEnd && onboardInfo.train && (
+                  <button
+                    type="button"
+                    className="nav-banner-action-btn"
+                    onClick={() => onTrackTrain(onboardInfo.train!)}
+                  >
+                    <LocateFixed size={12} />
+                    <span>Show on map</span>
+                  </button>
+                )}
+                {onboardInfo && !onboardInfo.arrivedAtLegEnd && (
+                  <button
+                    type="button"
+                    className="nav-banner-action-btn ghost"
+                    onClick={() => toggleBoardedLeg(onboardInfo.legIdx)}
+                  >
+                    <span>Not on board</span>
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         </div>
       </div>
@@ -387,10 +732,10 @@ export function RouteNavigationView({
       <div className="nav-body">
         <ol className="nav-timeline">
           {/* Step 1: Walk to Origin Station */}
-          <li className="nav-step nav-step-walk">
+          <li className={`nav-step nav-step-walk ${boardedLeg !== null ? 'is-completed' : ''}`}>
             <div className="nav-rail-col" aria-hidden="true">
               <span className="nav-node nav-node-walk">
-                <Footprints size={12} />
+                {boardedLeg !== null ? <Check size={11} /> : <Footprints size={12} />}
               </span>
               <span className="nav-line nav-line-dashed" />
             </div>
@@ -406,7 +751,9 @@ export function RouteNavigationView({
                     {option.originStation.name}
                   </button>
                 </span>
-                <span className="nav-step-time">{initialWalkMin} min</span>
+                <span className="nav-step-time">
+                  {boardedLeg !== null ? 'Done' : `${initialWalkMin} min`}
+                </span>
               </div>
               <div className="nav-step-meta">
                 {userLocation?.simulated ? 'From Midtown preview' : 'From your location'} &middot;{' '}
@@ -436,7 +783,11 @@ export function RouteNavigationView({
             const intermediateStops =
               leg.stops && leg.stops.length > 2 ? leg.stops.slice(1, -1) : [];
             const isExpanded = Boolean(expandedLegs[legIdx]);
-            const liveTrain = findLiveTrainForLeg(leg);
+            const liveTrain = legLiveTrains[legIdx];
+            const isBoardedHere = boardedLeg?.legIndex === legIdx;
+            const isLegCompleted =
+              (boardedLeg !== null && boardedLeg.legIndex > legIdx) ||
+              Boolean(isBoardedHere && onboardInfo?.arrivedAtLegEnd);
             const nextLeg = legIdx < option.legs.length - 1 ? option.legs[legIdx + 1] : null;
             const fromStationObj = allStationsById.get(leg.toStationId);
             const toNextStationObj = nextLeg ? allStationsById.get(nextLeg.fromStationId) : undefined;
@@ -498,10 +849,10 @@ export function RouteNavigationView({
             return (
               <li key={`${leg.tripId}-${legIdx}`} className="nav-leg-group">
                 {/* Board + Ride Segment */}
-                <div className="nav-step nav-step-ride">
+                <div className={`nav-step nav-step-ride ${isLegCompleted ? 'is-completed' : ''}`}>
                   <div className="nav-rail-col" aria-hidden="true">
                     <span
-                      className="nav-node nav-node-board"
+                      className={`nav-node nav-node-board ${isBoardedHere && !isLegCompleted ? 'is-onboard' : ''}`}
                       style={{ borderColor: lineColor }}
                     />
                     <span
@@ -514,7 +865,9 @@ export function RouteNavigationView({
                       <div className="nav-board-title">
                         <RouteBullet routeId={leg.routeId} size="sm" />
                         <span className="nav-step-title">
-                          Board toward {leg.headsign}
+                          {isBoardedHere && !isLegCompleted
+                            ? `Riding toward ${leg.headsign}`
+                            : `Board toward ${leg.headsign}`}
                         </span>
                       </div>
                       <span className="nav-step-time">{formatClockTime(leg.departTime)}</span>
@@ -522,7 +875,7 @@ export function RouteNavigationView({
 
                     <div className="nav-board-subrow">
                       <span className="nav-step-meta">
-                        at{' '}
+                        {isBoardedHere && !isLegCompleted ? 'Boarded at ' : 'at '}
                         <button
                           type="button"
                           className="nav-station-link"
@@ -533,18 +886,30 @@ export function RouteNavigationView({
                       </span>
                       <span
                         className={`nav-countdown-pill ${
-                          leg.timing ? 'non-live' : legEta.imminent ? 'imminent' : ''
+                          isBoardedHere && !isLegCompleted
+                            ? 'onboard'
+                            : isLegCompleted
+                              ? 'non-live'
+                              : leg.timing
+                                ? 'non-live'
+                                : legEta.imminent
+                                  ? 'imminent'
+                                  : ''
                         }`}
                       >
-                        {leg.timing === 'scheduled'
-                          ? 'Scheduled'
-                          : leg.timing === 'estimated'
-                            ? 'Est.'
-                            : legEta.text}
+                        {isBoardedHere && !isLegCompleted
+                          ? 'On board'
+                          : isLegCompleted
+                            ? 'Completed'
+                            : leg.timing === 'scheduled'
+                              ? 'Scheduled'
+                              : leg.timing === 'estimated'
+                                ? 'Est.'
+                                : legEta.text}
                       </span>
                     </div>
 
-                    {effectiveBoarding && (
+                    {effectiveBoarding && !isLegCompleted && (
                       <TrainCarDiagram
                         advice={effectiveBoarding}
                         lineColor={lineColor}
@@ -561,8 +926,9 @@ export function RouteNavigationView({
                           aria-expanded={isExpanded}
                         >
                           <span>
-                            Ride {rideMin} min &middot;{' '}
-                            {leg.stopCount === 1 ? '1 stop' : `${leg.stopCount} stops`}
+                            {isBoardedHere && !isLegCompleted && onboardInfo
+                              ? `${onboardInfo.stopsRemaining} ${onboardInfo.stopsRemaining === 1 ? 'stop' : 'stops'} left`
+                              : `Ride ${rideMin} min · ${leg.stopCount === 1 ? '1 stop' : `${leg.stopCount} stops`}`}
                           </span>
                           {isExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
                         </button>
@@ -573,40 +939,76 @@ export function RouteNavigationView({
                         </span>
                       )}
 
-                      {liveTrain && (
+                      <div className="nav-ride-btn-group">
                         <button
                           type="button"
-                          className="nav-track-btn"
-                          onClick={() => onTrackTrain(liveTrain)}
-                          title="Locate this live train on the map"
+                          className={`nav-onboard-btn ${isBoardedHere ? 'active' : ''}`}
+                          onClick={() => toggleBoardedLeg(legIdx)}
+                          aria-pressed={isBoardedHere}
+                          title={
+                            isBoardedHere
+                              ? 'Unmark that you are on this train'
+                              : 'Mark that you boarded this train to track live progress'
+                          }
                         >
-                          <LocateFixed size={12} />
-                          <span>Track train</span>
+                          {isBoardedHere ? <Check size={12} /> : <TrainFront size={12} />}
+                          <span>{isBoardedHere ? 'On board' : "I'm on this train"}</span>
                         </button>
-                      )}
+
+                        {liveTrain && (
+                          <button
+                            type="button"
+                            className="nav-track-btn"
+                            onClick={() => onTrackTrain(liveTrain)}
+                            title="Show this live train on the map"
+                          >
+                            <LocateFixed size={12} />
+                            <span>Track train</span>
+                          </button>
+                        )}
+                      </div>
                     </div>
 
                     {isExpanded && intermediateStops.length > 0 && (
                       <ul className="nav-intermediate-list">
-                        {intermediateStops.map((st, sIdx) => (
-                          <li key={`${st.stationId}-${sIdx}`} className="nav-intermediate-row">
-                            <span
-                              className="nav-intermediate-dot"
-                              style={{ borderColor: lineColor }}
-                              aria-hidden="true"
-                            />
-                            <button
-                              type="button"
-                              className="nav-intermediate-name"
-                              onClick={() => onSelectStation(st.stationId)}
+                        {intermediateStops.map((st, sIdx) => {
+                          const isPassed = Boolean(
+                            isBoardedHere && onboardInfo?.passedStationIds.has(st.stationId)
+                          );
+                          const isNext = Boolean(
+                            isBoardedHere &&
+                              !isPassed &&
+                              onboardInfo?.nextStopStationId === st.stationId
+                          );
+                          return (
+                            <li
+                              key={`${st.stationId}-${sIdx}`}
+                              className={`nav-intermediate-row ${isPassed ? 'is-passed' : ''} ${
+                                isNext ? 'is-next' : ''
+                              }`}
                             >
-                              {st.stationName}
-                            </button>
-                            <span className="nav-intermediate-time">
-                              {formatClockTime(st.arrivalTime)}
-                            </span>
-                          </li>
-                        ))}
+                              <span
+                                className="nav-intermediate-dot"
+                                style={{
+                                  borderColor: lineColor,
+                                  backgroundColor: isNext ? lineColor : undefined,
+                                }}
+                                aria-hidden="true"
+                              />
+                              <button
+                                type="button"
+                                className="nav-intermediate-name"
+                                onClick={() => onSelectStation(st.stationId)}
+                              >
+                                {st.stationName}
+                                {isNext && <span className="nav-next-stop-tag">Next</span>}
+                              </button>
+                              <span className="nav-intermediate-time">
+                                {formatClockTime(st.arrivalTime)}
+                              </span>
+                            </li>
+                          );
+                        })}
                       </ul>
                     )}
                   </div>
