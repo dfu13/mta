@@ -1382,8 +1382,13 @@ button.arrival-row.clickable:hover .arrival-chevron {
 
   .map-search-input {
     height: 42px;
-    font-size: 14px;
+    font-size: 16px;
     padding: 0 36px 0 40px;
+  }
+
+  .form-input,
+  .time-input {
+    font-size: 16px;
   }
 
   .map-search-dropdown {
@@ -3913,3 +3918,11 @@ button.dest-itin-row.clickable:hover .dest-itin-nav-chevron {
   }
 }
 
+/* Prevent iOS Safari auto-zoom on input focus across all iPhone/iPad orientations */
+@supports (-webkit-touch-callout: none) {
+  .map-search-input,
+  .form-input,
+  .time-input {
+    font-size: 16px;
+  }
+}
