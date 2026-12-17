@@ -258,3 +258,12 @@ export interface LiveTripSchedule {
   timing?: TripTiming;
 }
 
+export interface TripProgressState {
+  /** Which leg index the rider is currently boarded on (null = before boarding or between legs). */
+  boardedLegIndex: number | null;
+  boardedSource: 'manual' | 'auto' | null;
+  /** Highest leg index the rider has exited (auto-arrived or manually marked off). */
+  completedLegIndex: number | null;
+  /** Live [lon, lat] position of the active train so the map trims already-passed track behind it. */
+  activeLegTrainCoords?: [number, number] | null;
+}

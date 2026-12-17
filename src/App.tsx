@@ -25,6 +25,7 @@ import type {
   SavedDestination,
   Station,
   StaticSubwayData,
+  TripProgressState,
   WalkEstimate,
 } from './types';
 import {
@@ -86,6 +87,19 @@ const MIDTOWN_DEMO_LOC: UserLocation = {
   simulated: true,
 };
 
+interface NavigationPayload {
+  option: DestinationOption;
+  destStation: Station;
+  destinationLabel?: string;
+}
+
+const EMPTY_TRIP_PROGRESS: TripProgressState = {
+  boardedLegIndex: null,
+  boardedSource: null,
+  completedLegIndex: null,
+  activeLegTrainCoords: null,
+};
+
 function restoreSpaRedirectAndReadStation(): string | null {
   const params = new URLSearchParams(window.location.search);
   const redirected = params.get('p');
@@ -113,19 +127,20 @@ export function App() {
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
-  // Floating Destinations & Favorites window toggle (Map is always live underneath)
+  // Floating pop-up windows (Favorites, Location, Route Preview, Train) never cancel an active trip
   const [savedWindowOpen, setSavedWindowOpen] = useState(false);
   const [selectedStationId, setSelectedStationId] = useState<string | null>(() =>
     restoreSpaRedirectAndReadStation()
   );
   const [selectedTrainId, setSelectedTrainId] = useState<string | null>(null);
   const [droppedPin, setDroppedPin] = useState<PinnedLocation | null>(null);
-  const [activeNavigation, setActiveNavigation] = useState<{
-    option: DestinationOption;
-    destStation: Station;
-    destinationLabel?: string;
-  } | null>(null);
-  const [isDesktopNavCollapsed, setIsDesktopNavCollapsed] = useState(false);
+  const [previewNavigation, setPreviewNavigation] = useState<NavigationPayload | null>(null);
+
+  // Persistent Active Trip (lives in the draggable/collapsible slider window until explicitly ended)
+  const [activeTrip, setActiveTrip] = useState<NavigationPayload | null>(null);
+  const [activeTripProgress, setActiveTripProgress] =
+    useState<TripProgressState>(EMPTY_TRIP_PROGRESS);
+  const [isDesktopTripCollapsed, setIsDesktopTripCollapsed] = useState(false);
   const [navWalkPaths, setNavWalkPaths] = useState<ActiveNavWalkPaths | null>(null);
   const [highlightedExit, setHighlightedExit] = useState<{
     lat: number;
@@ -412,25 +427,39 @@ export function App() {
     };
   }, [requestUserLocation]);
 
+  const closeAllBrowsingPopups = useCallback(() => {
+    setSavedWindowOpen(false);
+    setPreviewNavigation(null);
+    setSelectedStationId(null);
+    setDroppedPin(null);
+    setSelectedTrainId(null);
+    if (window.location.pathname !== '/') {
+      window.history.pushState({}, '', '/');
+    }
+  }, []);
+
   const handleSelectStation = useCallback(
     (rawId: string) => {
-      // If user clicked the virtual destination link for a pinned location inside Navigation View, reopen that pin
+      // If user clicked the virtual destination link for a pinned location inside Navigation, open that pin pop-up
       if (isPinStationId(rawId)) {
-        if (activeNavigation?.destStation && activeNavigation.destStation.id === rawId) {
+        const navSrc = previewNavigation ?? activeTrip;
+        if (navSrc?.destStation && navSrc.destStation.id === rawId) {
           setDroppedPin({
-            lat: activeNavigation.destStation.lat,
-            lon: activeNavigation.destStation.lon,
-            label: activeNavigation.destStation.name,
+            lat: navSrc.destStation.lat,
+            lon: navSrc.destStation.lon,
+            label: navSrc.destStation.name,
           });
-          setActiveNavigation(null);
+          setPreviewNavigation(null);
           setSelectedStationId(null);
+          setSelectedTrainId(null);
+          setSavedWindowOpen(false);
         }
         return;
       }
       const stationId = resolveStationId(rawId);
       const st = stationById.get(stationId);
       setSavedWindowOpen(false);
-      setActiveNavigation(null);
+      setPreviewNavigation(null);
       setDroppedPin(null);
       setSelectedStationId(stationId);
       setSelectedTrainId(null);
@@ -443,7 +472,7 @@ export function App() {
         setFlyRequest({ lat: st.lat, lon: st.lon, zoom: 14.8, nonce: Date.now() });
       }
     },
-    [resolveStationId, stationById, activeNavigation]
+    [resolveStationId, stationById, previewNavigation, activeTrip]
   );
 
   const handleDropPin = useCallback((coords: { lat: number; lon: number }) => {
@@ -453,7 +482,7 @@ export function App() {
     const initialPin: PinnedLocation = { lat, lon, label: fallbackLabel };
 
     setSavedWindowOpen(false);
-    setActiveNavigation(null);
+    setPreviewNavigation(null);
     setSelectedStationId(null);
     setSelectedTrainId(null);
     setMapSearchQuery('');
@@ -477,7 +506,7 @@ export function App() {
 
   const handleSelectPin = useCallback((pin: PinnedLocation) => {
     setSavedWindowOpen(false);
-    setActiveNavigation(null);
+    setPreviewNavigation(null);
     setSelectedStationId(null);
     setSelectedTrainId(null);
     setDroppedPin(pin);
@@ -495,15 +524,9 @@ export function App() {
     [handleSelectPin]
   );
 
-  const handleBackFromPin = useCallback(() => {
+  const handleCloseLocationPopup = useCallback(() => {
     setSavedWindowOpen(false);
-    setActiveNavigation(null);
-    setDroppedPin(null);
-  }, []);
-
-  const handleBackFromStop = useCallback(() => {
-    setSavedWindowOpen(false);
-    setActiveNavigation(null);
+    setPreviewNavigation(null);
     setSelectedStationId(null);
     setDroppedPin(null);
     if (window.location.pathname !== '/') {
@@ -515,7 +538,7 @@ export function App() {
     (option: DestinationOption, destStation: Station, destinationLabel?: string) => {
       setSavedWindowOpen(false);
       setSelectedTrainId(null);
-      // Always associate navigation with the destination location so Back returns to it
+      // Keep the destination location associated so Back returns from Route Preview to Location Pop-Up
       if (isPinStationId(destStation.id)) {
         setSelectedStationId(null);
         setDroppedPin((cur) => {
@@ -541,18 +564,17 @@ export function App() {
           window.history.pushState({ stationId: resolvedId }, '', nextUrl);
         }
       }
-      setActiveNavigation({ option, destStation, destinationLabel });
+      setPreviewNavigation({ option, destStation, destinationLabel });
     },
     [resolveStationId]
   );
 
-  const handleBackFromNavigation = useCallback(() => {
-    setActiveNavigation(null);
+  const handleBackFromPreview = useCallback(() => {
+    setPreviewNavigation(null);
   }, []);
 
-  const handleCloseNavigation = useCallback(() => {
-    setSavedWindowOpen(false);
-    setActiveNavigation(null);
+  const handleClosePreview = useCallback(() => {
+    setPreviewNavigation(null);
     setSelectedStationId(null);
     setDroppedPin(null);
     if (window.location.pathname !== '/') {
@@ -560,12 +582,37 @@ export function App() {
     }
   }, []);
 
+  const handleStartTrip = useCallback(() => {
+    if (!previewNavigation) return;
+    setActiveTrip(previewNavigation);
+    setActiveTripProgress(EMPTY_TRIP_PROGRESS);
+    setIsDesktopTripCollapsed(false);
+    setDrawerTopPx(null);
+    setPreviewNavigation(null);
+    setSelectedStationId(null);
+    setDroppedPin(null);
+    setSavedWindowOpen(false);
+    setSelectedTrainId(null);
+    if (window.location.pathname !== '/') {
+      window.history.pushState({}, '', '/');
+    }
+    setFitRouteNonce((n) => n + 1);
+  }, [previewNavigation]);
+
+  const handleEndTrip = useCallback(() => {
+    setActiveTrip(null);
+    setActiveTripProgress(EMPTY_TRIP_PROGRESS);
+    setIsDesktopTripCollapsed(false);
+    setDrawerTopPx(null);
+    setHighlightedExit(null);
+  }, []);
+
   const handleToggleSavedWindow = useCallback(() => {
     if (savedWindowOpen) {
       setSavedWindowOpen(false);
       return;
     }
-    setActiveNavigation(null);
+    setPreviewNavigation(null);
     setSelectedStationId(null);
     setSelectedTrainId(null);
     setDroppedPin(null);
@@ -677,15 +724,17 @@ export function App() {
     });
   }, []);
 
-  const handleTrackTrainInNavigation = useCallback(
+  const handleTrackTrainInActiveTrip = useCallback(
     (train: LiveTrain) => {
       setSavedWindowOpen(false);
+      setPreviewNavigation(null);
+      setSelectedStationId(null);
+      setDroppedPin(null);
       setSelectedTrainId(train.tripId);
       if (window.innerWidth <= 780) {
-        // Clamped cleanly to peekDrawerTop by effectiveDrawerTop
         setDrawerTopPx(window.innerHeight);
       } else {
-        setIsDesktopNavCollapsed(true);
+        setIsDesktopTripCollapsed(true);
       }
       const { coords } = interpolateTrainPose(train, Date.now() / 1000, staticData);
       setFlyRequest({
@@ -702,44 +751,55 @@ export function App() {
   const handleSelectTrain = useCallback(
     (train: LiveTrain | null) => {
       if (train) {
-        if (activeNavigation) {
-          handleTrackTrainInNavigation(train);
-          return;
-        }
         setSavedWindowOpen(false);
-        setActiveNavigation(null);
+        setPreviewNavigation(null);
         setSelectedStationId(null);
         setDroppedPin(null);
         if (window.location.pathname !== '/') {
           window.history.pushState({}, '', '/');
         }
         setSelectedTrainId(train.tripId);
+        if (activeTrip) {
+          if (window.innerWidth <= 780) {
+            setDrawerTopPx(window.innerHeight);
+          } else {
+            setIsDesktopTripCollapsed(true);
+          }
+        }
       } else {
         setSelectedTrainId(null);
       }
     },
-    [activeNavigation, handleTrackTrainInNavigation]
+    [activeTrip]
   );
 
   const handleSelectTrainFromStop = useCallback(
     (train: LiveTrain) => {
       setSavedWindowOpen(false);
-      setActiveNavigation(null);
+      setPreviewNavigation(null);
       setSelectedStationId(null);
       setDroppedPin(null);
       if (window.location.pathname !== '/') {
         window.history.pushState({}, '', '/');
       }
       setSelectedTrainId(train.tripId);
+      if (activeTrip) {
+        if (window.innerWidth <= 780) {
+          setDrawerTopPx(window.innerHeight);
+        } else {
+          setIsDesktopTripCollapsed(true);
+        }
+      }
       const { coords } = interpolateTrainPose(train, Date.now() / 1000, staticData);
       setFlyRequest({
         lat: coords[1],
         lon: coords[0],
         zoom: 14.8,
+        noSidebarPadding: true,
         nonce: Date.now(),
       });
     },
-    [staticData]
+    [staticData, activeTrip]
   );
 
   const selectedTrain = useMemo(() => {
@@ -1081,23 +1141,34 @@ export function App() {
     return null;
   }, [selectedStation, droppedPin]);
 
+  // Map displays Route Preview while previewing, otherwise the running Active Trip
+  const displayedNavigation = previewNavigation ?? activeTrip;
+  const displayedTripProgress = previewNavigation
+    ? null
+    : activeTrip
+      ? activeTripProgress
+      : null;
+
   const navUserLocationRef = useRef<UserLocation | null>(null);
   navUserLocationRef.current = userLocation;
   const navOriginKey = userLocation
     ? `${userLocation.lat.toFixed(4)},${userLocation.lon.toFixed(4)}`
     : '';
-  const lastNavTargetRef = useRef<typeof activeNavigation>(null);
+  const lastNavTargetRef = useRef<NavigationPayload | null>(null);
 
-  // Fetch real OSM street-grid walking polylines & exact durations whenever a route is opened in Navigation View
+  const progressBoardedIdx = displayedTripProgress?.boardedLegIndex ?? null;
+  const progressCompletedIdx = displayedTripProgress?.completedLegIndex ?? null;
+
+  // Fetch real OSM street-grid walking polylines dynamically as the trip progresses
   useEffect(() => {
-    if (!activeNavigation) {
+    if (!displayedNavigation) {
       lastNavTargetRef.current = null;
       setNavWalkPaths(null);
       return;
     }
-    const routeChanged = lastNavTargetRef.current !== activeNavigation;
-    lastNavTargetRef.current = activeNavigation;
-    const { option, destStation } = activeNavigation;
+    const routeChanged = lastNavTargetRef.current !== displayedNavigation;
+    lastNavTargetRef.current = displayedNavigation;
+    const { option, destStation } = displayedNavigation;
     const curUserLoc = navUserLocationRef.current;
     const stopsMap = staticData?.stops;
     const controller = new AbortController();
@@ -1113,11 +1184,14 @@ export function App() {
       return st ? { lat: st.lat, lon: st.lon } : null;
     };
 
+    const hasStartedTransit = progressBoardedIdx !== null || progressCompletedIdx !== null;
+    const lastLegIdx = option.legs.length - 1;
+
     const run = async () => {
       const tasks: Promise<void>[] = [];
 
-      // 1. Initial walk: userLocation -> closest entry-allowed subway entrance (fallback to exact boarding platform)
-      if (curUserLoc) {
+      // 1. Initial walk: only needed before boarding leg 0 (once on the train, never route back to the origin stop!)
+      if (curUserLoc && !hasStartedTransit) {
         const firstLeg = option.legs[0];
         const boardPlat =
           (firstLeg?.fromParentStopId && stopsMap?.[firstLeg.fromParentStopId]
@@ -1157,10 +1231,19 @@ export function App() {
             }
           })
         );
+      } else if (hasStartedTransit) {
+        setNavWalkPaths((prev) =>
+          prev?.initial ? { transfers: prev.transfers, final: prev.final } : prev
+        );
       }
 
-      // 2. Transfer walks between platforms (both out-of-system and long in-complex passageways like Port Authority <-> Times Sq 7)
+      // 2. Transfer walks: skip completed transfers; when actively transferring, route live from userLocation!
       for (let i = 0; i < option.legs.length - 1; i++) {
+        const isTransferCompleted =
+          (progressBoardedIdx !== null && progressBoardedIdx > i) ||
+          (progressCompletedIdx !== null && progressCompletedIdx > i);
+        if (isTransferCompleted) continue;
+
         const leg = option.legs[i];
         const nextLeg = option.legs[i + 1];
         const fromSt = stationById.get(leg.toStationId);
@@ -1168,24 +1251,51 @@ export function App() {
         const fromCoord = resolveStopCoord(leg.toParentStopId, fromSt);
         const toCoord = resolveStopCoord(nextLeg.fromParentStopId, toSt);
         if (!fromCoord || !toCoord) continue;
-        // Skip only if identical physical platform
+
+        const isActiveTransferWalk = progressCompletedIdx === i;
         if (
+          !isActiveTransferWalk &&
           leg.toParentStopId &&
           nextLeg.fromParentStopId &&
           leg.toParentStopId === nextLeg.fromParentStopId
         ) {
           continue;
         }
-        if (leg.toStationId === nextLeg.fromStationId && !leg.toParentStopId && !nextLeg.fromParentStopId) {
+        if (
+          !isActiveTransferWalk &&
+          leg.toStationId === nextLeg.fromStationId &&
+          !leg.toParentStopId &&
+          !nextLeg.fromParentStopId
+        ) {
           continue;
         }
+
+        // If rider is actively walking this transfer with real nearby GPS, start from live userLocation!
+        let startCoord = fromCoord;
+        let targetCoord = toCoord;
+        if (
+          isActiveTransferWalk &&
+          curUserLoc &&
+          !curUserLoc.simulated &&
+          haversineMiles(curUserLoc.lat, curUserLoc.lon, toCoord.lat, toCoord.lon) <= 1.2
+        ) {
+          startCoord = { lat: curUserLoc.lat, lon: curUserLoc.lon };
+          const nextEntClusters = clusterStationExits(
+            nextLeg.fromStationId,
+            staticData?.entrances,
+            { entryOnly: true, nearPlatform: toCoord, maxDistFromPlatformM: 240 }
+          );
+          const bestNextEnt = pickClosestCluster(nextEntClusters, curUserLoc.lat, curUserLoc.lon);
+          if (bestNextEnt) targetCoord = bestNextEnt;
+        }
+
         const legIdx = i;
         tasks.push(
           fetchPedestrianWalkPath(
-            fromCoord.lat,
-            fromCoord.lon,
-            toCoord.lat,
-            toCoord.lon,
+            startCoord.lat,
+            startCoord.lon,
+            targetCoord.lat,
+            targetCoord.lon,
             controller.signal
           ).then((p) => {
             if (!cancelled && p) {
@@ -1199,9 +1309,9 @@ export function App() {
         );
       }
 
-      // 3. Final walk: closest street exit at alighting station -> destStation
+      // 3. Final walk: once last leg is exited, route live from userLocation -> destStation!
       if (option.alightStation && option.alightStation.id !== destStation.id) {
-        const lastLeg = option.legs[option.legs.length - 1];
+        const lastLeg = option.legs[lastLegIdx];
         const alightPlat =
           resolveStopCoord(lastLeg?.toParentStopId, option.alightStation) ??
           closestPlatformToPoint(option.alightStation, destStation.lat, destStation.lon);
@@ -1215,7 +1325,17 @@ export function App() {
           destStation.lat,
           destStation.lon
         );
-        const walkStart = bestAlightExit ?? alightPlat;
+        const isFinalWalkActive =
+          progressCompletedIdx !== null && progressCompletedIdx >= lastLegIdx;
+        const useLiveFinalOrigin =
+          isFinalWalkActive &&
+          curUserLoc &&
+          !curUserLoc.simulated &&
+          haversineMiles(curUserLoc.lat, curUserLoc.lon, destStation.lat, destStation.lon) <= 1.5;
+
+        const walkStart = useLiveFinalOrigin
+          ? { lat: curUserLoc.lat, lon: curUserLoc.lon }
+          : (bestAlightExit ?? alightPlat);
         const destPlat = closestPlatformToPoint(destStation, walkStart.lat, walkStart.lon);
         tasks.push(
           fetchPedestrianWalkPath(
@@ -1244,7 +1364,15 @@ export function App() {
       cancelled = true;
       controller.abort();
     };
-  }, [activeNavigation, navOriginKey, stationById, staticData?.stops, staticData?.entrances]);
+  }, [
+    displayedNavigation,
+    navOriginKey,
+    progressBoardedIdx,
+    progressCompletedIdx,
+    stationById,
+    staticData?.stops,
+    staticData?.entrances,
+  ]);
 
   const updatedAgoSec = liveData ? Math.max(0, Math.floor((nowMs - liveData.updatedAt) / 1000)) : null;
   const isFeedStale = Boolean(updatedAgoSec !== null && updatedAgoSec > 45);
@@ -1256,67 +1384,56 @@ export function App() {
         ? `${updatedAgoSec}s`
         : `${Math.floor(updatedAgoSec / 60)}m`;
 
-  const isNavDrawerOpen = Boolean(activeNavigation);
-  const isDetailDrawerOpen = Boolean(activeNavigation || selectedLocation);
-  const navMode: 'map' | 'favorites' | 'location' | 'navigation' = isNavDrawerOpen
-    ? 'navigation'
-    : selectedLocation
-      ? 'location'
-      : savedWindowOpen
-        ? 'favorites'
-        : 'map';
+  const hasBrowsingPopup = Boolean(
+    savedWindowOpen || previewNavigation || selectedLocation || selectedTrain
+  );
+  const isActiveTripOpen = Boolean(activeTrip);
 
-  // Reset mobile split sheet back to expanded whenever both Location Details and Navigation close
+  // Reset mobile split slider back to expanded whenever the active trip ends
   useEffect(() => {
-    if (!isDetailDrawerOpen) {
+    if (!isActiveTripOpen) {
       setDrawerTopPx(null);
       setIsDrawerDragging(false);
+      setIsDesktopTripCollapsed(false);
     }
-  }, [isDetailDrawerOpen]);
-
-  useEffect(() => {
-    setIsDesktopNavCollapsed(false);
-  }, [activeNavigation]);
+  }, [isActiveTripOpen]);
 
   const topNavBottom = topNavRef.current?.getBoundingClientRect().bottom;
   const expandedDrawerTop =
     topNavBottom && topNavBottom > 30 ? Math.round(topNavBottom + 8) : 60;
   const halfDrawerTop = Math.round(viewportHeight * 0.48);
-  const peekDrawerTop = Math.max(expandedDrawerTop + 140, viewportHeight - 120);
-  const effectiveDrawerTop =
+  const peekDrawerTop = Math.max(expandedDrawerTop + 140, viewportHeight - 104);
+  const rawDrawerTop =
     drawerTopPx === null
       ? expandedDrawerTop
       : Math.max(expandedDrawerTop, Math.min(peekDrawerTop, drawerTopPx));
+  // Whenever a browsing pop-up opens on top of an active trip, cleanly tuck the active trip slider to the bottom bar
+  const effectiveDrawerTop = hasBrowsingPopup ? peekDrawerTop : rawDrawerTop;
   const isDrawerSplit =
-    isMobileViewport && isDetailDrawerOpen && effectiveDrawerTop > expandedDrawerTop + 6;
-  const isMobileNavPeeked =
-    isMobileViewport && isNavDrawerOpen && effectiveDrawerTop >= peekDrawerTop - 24;
-  const isNavPaneCollapsed =
-    isNavDrawerOpen && (isMobileViewport ? isMobileNavPeeked : isDesktopNavCollapsed);
+    isMobileViewport && isActiveTripOpen && effectiveDrawerTop > expandedDrawerTop + 6;
+  const isMobileTripPeeked =
+    isMobileViewport && isActiveTripOpen && effectiveDrawerTop >= peekDrawerTop - 24;
+  const isTripSliderCollapsed =
+    isActiveTripOpen &&
+    (isMobileViewport ? isMobileTripPeeked : isDesktopTripCollapsed || hasBrowsingPopup);
   const mobileSheetHeight =
-    isMobileViewport && isDetailDrawerOpen
+    isMobileViewport && isActiveTripOpen
       ? Math.max(0, viewportHeight - effectiveDrawerTop)
       : 0;
 
   const frameMapForSplit = (nextTop: number | null) => {
     if (nextTop === null || nextTop <= expandedDrawerTop + 10) return;
-    if (activeNavigation) {
+    if (activeTrip) {
       setFitRouteNonce((n) => n + 1);
-    } else if (selectedLocation) {
-      const target =
-        selectedLocation.kind === 'station' ? selectedLocation.station : selectedLocation.pin;
-      setFlyRequest({
-        lat: target.lat,
-        lon: target.lon,
-        zoom: 14.8,
-        nonce: Date.now(),
-      });
     }
   };
 
   const handleDrawerPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (!isMobileViewport) return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if (hasBrowsingPopup) {
+      closeAllBrowsingPopups();
+    }
     e.currentTarget.setPointerCapture(e.pointerId);
     drawerDragRef.current = {
       pointerId: e.pointerId,
@@ -1389,45 +1506,9 @@ export function App() {
     }
   };
 
-  const handleNavPrimaryClick = () => {
-    if (navMode === 'map') {
-      handleToggleSavedWindow();
-    } else if (navMode === 'favorites') {
-      setSavedWindowOpen(false);
-    } else if (navMode === 'location') {
-      if (selectedLocation?.kind === 'pin') {
-        handleBackFromPin();
-      } else {
-        handleBackFromStop();
-      }
-    } else if (navMode === 'navigation') {
-      handleBackFromNavigation();
-    }
-  };
-
-  const navPrimaryLabel =
-    navMode === 'map'
-      ? 'Open Favorites'
-      : navMode === 'navigation'
-        ? 'Back to location'
-        : navMode === 'location'
-          ? 'Close location'
-          : 'Close Favorites';
-
-  const titleBarLabel =
-    navMode === 'favorites'
-      ? 'Favorites'
-      : navMode === 'location' && selectedLocation
-        ? selectedLocation.kind === 'station'
-          ? selectedLocation.station.name
-          : selectedLocation.pin.label
-        : navMode === 'navigation' && activeNavigation
-          ? activeNavigation.destinationLabel ?? activeNavigation.destStation.name
-          : '';
-
   return (
     <main className="app-shell">
-      {/* Full-Viewport Interactive Map (stays mounted for instant tab switching) */}
+      {/* Full-Viewport Interactive Map (stays mounted for instant switching) */}
       <SubwayMap
         staticData={staticData}
         trains={liveData?.trains ?? []}
@@ -1435,9 +1516,10 @@ export function App() {
         selectedTrainId={selectedTrainId}
         droppedPin={droppedPin}
         savedPinDestinations={savedPinDestinations}
-        activeRoute={activeNavigation?.option ?? null}
-        activeRouteDest={activeNavigation?.destStation ?? null}
+        activeRoute={displayedNavigation?.option ?? null}
+        activeRouteDest={displayedNavigation?.destStation ?? null}
         activeRouteWalkPaths={navWalkPaths}
+        activeRouteProgress={displayedTripProgress}
         highlightedExit={highlightedExit}
         fitRouteNonce={fitRouteNonce}
         mobileBottomPadding={mobileSheetHeight}
@@ -1451,147 +1533,129 @@ export function App() {
         onSelectSavedPin={handleSelectSavedPin}
       />
 
-      {/* Unified Top Bar: Navigation Button + Dynamic Search/Title Bar + Refresh */}
+      {/* Unified Top Bar: Favorites Pop-Up Toggle + Always-Available Search Bar + Refresh */}
       <header className="top-nav" ref={topNavRef}>
         <div className="top-nav-left">
           <button
             id="btn-nav-primary"
             type="button"
-            className="map-fab saved-fab"
-            onClick={handleNavPrimaryClick}
-            aria-label={navPrimaryLabel}
-            title={navPrimaryLabel}
+            className={`map-fab saved-fab ${savedWindowOpen ? 'active' : ''}`}
+            onClick={handleToggleSavedWindow}
+            aria-label={savedWindowOpen ? 'Close Favorites' : 'Open Favorites'}
+            title={savedWindowOpen ? 'Close Favorites' : 'Open Favorites'}
+            aria-pressed={savedWindowOpen}
           >
-            {navMode === 'map' ? (
-              <Star size={18} />
-            ) : navMode === 'navigation' ? (
-              <ArrowLeft size={18} />
-            ) : (
-              <X size={18} />
-            )}
-            {navMode === 'map' && activeVisibleDestinations.length > 0 && (
+            <Star size={18} fill={savedWindowOpen ? 'currentColor' : 'none'} />
+            {!savedWindowOpen && activeVisibleDestinations.length > 0 && (
               <span className="map-fab-badge">{activeVisibleDestinations.length}</span>
             )}
           </button>
 
-          {navMode === 'map' ? (
-            <div className="map-search-wrap">
-              <Search size={16} className="search-icon" />
-              <input
-                id="map-search-input"
-                type="text"
-                className="map-search-input"
-                placeholder="Search stations, addresses, or places..."
-                value={mapSearchQuery}
-                onChange={(e) => setMapSearchQuery(e.target.value)}
-                autoComplete="off"
-              />
-              {mapSearchQuery && (
-                <button
-                  type="button"
-                  className="search-clear"
-                  onClick={() => setMapSearchQuery('')}
-                  aria-label="Clear search"
-                >
-                  <X size={14} />
-                </button>
-              )}
+          <div className="map-search-wrap">
+            <Search size={16} className="search-icon" />
+            <input
+              id="map-search-input"
+              type="text"
+              className="map-search-input"
+              placeholder="Search stations, addresses, or places..."
+              value={mapSearchQuery}
+              onChange={(e) => setMapSearchQuery(e.target.value)}
+              autoComplete="off"
+            />
+            {mapSearchQuery && (
+              <button
+                type="button"
+                className="search-clear"
+                onClick={() => setMapSearchQuery('')}
+                aria-label="Clear search"
+              >
+                <X size={14} />
+              </button>
+            )}
 
-              {mapSearchQuery.trim() && (
-                <div className="map-search-dropdown" id="map-search-dropdown">
-                  {mapSearchResults.length > 0 && (
+            {mapSearchQuery.trim() && (
+              <div className="map-search-dropdown" id="map-search-dropdown">
+                {mapSearchResults.length > 0 && (
+                  <>
+                    {(mapPlaceResults.length > 0 || mapPlacesLoading) && (
+                      <div className="search-section-label">Subway &amp; PATH Stations</div>
+                    )}
+                    {mapSearchResults.map((st) => (
+                      <button
+                        key={st.id}
+                        type="button"
+                        className="search-result-row"
+                        onClick={() => handleSelectStation(st.id)}
+                      >
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--ink-primary)' }}>
+                            {st.name}
+                          </div>
+                          <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
+                            {st.borough}
+                          </div>
+                        </div>
+                        <div className="station-card-bullets" style={{ justifyContent: 'flex-end' }}>
+                          {st.routes.slice(0, 6).map((r) => (
+                            <RouteBullet key={r} routeId={r} size="sm" />
+                          ))}
+                        </div>
+                      </button>
+                    ))}
+                  </>
+                )}
+
+                {mapSearchQuery.trim().length >= 2 &&
+                  (mapPlacesLoading || mapPlaceResults.length > 0) && (
                     <>
-                      {(mapPlaceResults.length > 0 || mapPlacesLoading) && (
-                        <div className="search-section-label">Subway &amp; PATH Stations</div>
-                      )}
-                      {mapSearchResults.map((st) => (
+                      <div className="search-section-label">
+                        Addresses &amp; Places{mapPlacesLoading ? ' · Searching…' : ''}
+                      </div>
+                      {mapPlaceResults.map((place) => (
                         <button
-                          key={st.id}
+                          key={place.id}
                           type="button"
                           className="search-result-row"
-                          onClick={() => handleSelectStation(st.id)}
+                          onClick={() => {
+                            handleSelectPin({
+                              lat: place.lat,
+                              lon: place.lon,
+                              label: place.name,
+                            });
+                            setMapSearchQuery('');
+                          }}
                         >
-                          <div style={{ minWidth: 0 }}>
-                            <div style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--ink-primary)' }}>
-                              {st.name}
-                            </div>
-                            <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
-                              {st.borough}
+                          <div className="place-result-left">
+                            <span className="place-result-icon" aria-hidden="true">
+                              <MapPin size={13} />
+                            </span>
+                            <div style={{ minWidth: 0 }}>
+                              <div style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--ink-primary)' }}>
+                                {place.name}
+                              </div>
+                              <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
+                                {place.subtitle}
+                              </div>
                             </div>
                           </div>
-                          <div className="station-card-bullets" style={{ justifyContent: 'flex-end' }}>
-                            {st.routes.slice(0, 6).map((r) => (
-                              <RouteBullet key={r} routeId={r} size="sm" />
-                            ))}
-                          </div>
+                          {place.category && (
+                            <span className="place-result-cat">{place.category}</span>
+                          )}
                         </button>
                       ))}
                     </>
                   )}
 
-                  {mapSearchQuery.trim().length >= 2 &&
-                    (mapPlacesLoading || mapPlaceResults.length > 0) && (
-                      <>
-                        <div className="search-section-label">
-                          Addresses &amp; Places{mapPlacesLoading ? ' · Searching…' : ''}
-                        </div>
-                        {mapPlaceResults.map((place) => (
-                          <button
-                            key={place.id}
-                            type="button"
-                            className="search-result-row"
-                            onClick={() => {
-                              handleSelectPin({
-                                lat: place.lat,
-                                lon: place.lon,
-                                label: place.name,
-                              });
-                              setMapSearchQuery('');
-                            }}
-                          >
-                            <div className="place-result-left">
-                              <span className="place-result-icon" aria-hidden="true">
-                                <MapPin size={13} />
-                              </span>
-                              <div style={{ minWidth: 0 }}>
-                                <div style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--ink-primary)' }}>
-                                  {place.name}
-                                </div>
-                                <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
-                                  {place.subtitle}
-                                </div>
-                              </div>
-                            </div>
-                            {place.category && (
-                              <span className="place-result-cat">{place.category}</span>
-                            )}
-                          </button>
-                        ))}
-                      </>
-                    )}
-
-                  {mapSearchResults.length === 0 &&
-                    !mapPlacesLoading &&
-                    mapPlaceResults.length === 0 && (
-                      <div style={{ padding: '12px', fontSize: 13, color: 'var(--ink-muted)' }}>
-                        No stations or places found
-                      </div>
-                    )}
-                </div>
-              )}
-            </div>
-          ) : (
-            <div className="top-title-bar" id="top-title-bar" title={titleBarLabel}>
-              {navMode === 'favorites' ? (
-                <Star size={16} fill="currentColor" className="top-title-icon" aria-hidden="true" />
-              ) : navMode === 'location' ? (
-                <MapPin size={16} className="top-title-icon" aria-hidden="true" />
-              ) : (
-                <Navigation size={15} className="top-title-icon" aria-hidden="true" />
-              )}
-              <span className="top-title-text">{titleBarLabel}</span>
-            </div>
-          )}
+                {mapSearchResults.length === 0 &&
+                  !mapPlacesLoading &&
+                  mapPlaceResults.length === 0 && (
+                    <div style={{ padding: '12px', fontSize: 13, color: 'var(--ink-muted)' }}>
+                      No stations or places found
+                    </div>
+                  )}
+              </div>
+            )}
+          </div>
         </div>
 
         {/* Top-Right Control: Refresh with Staleness */}
@@ -1663,28 +1727,39 @@ export function App() {
         </button>
       </div>
 
-      {/* Selected Live Train Floating Inspector (Map View or Collapsed Navigation) */}
-      {!savedWindowOpen &&
-        selectedTrain &&
-        ((!selectedStation && !droppedPin && !activeNavigation) ||
-          (Boolean(activeNavigation) && isNavPaneCollapsed)) && (
+      {/* 1. LIVE TRAIN POP-UP WINDOW */}
+      {selectedTrain && !savedWindowOpen && !previewNavigation && !selectedLocation && (
         <TrainInspector
           train={selectedTrain}
           nowMs={nowMs}
-          raisedForNavBar={Boolean(activeNavigation)}
+          raisedForNavBar={isActiveTripOpen}
           onClose={() => setSelectedTrainId(null)}
           onSelectStation={handleSelectStation}
         />
       )}
 
-      {/* FAVORITES WINDOW (Left Panel on Desktop, Covers Map on Mobile) */}
+      {/* 2. FAVORITES POP-UP WINDOW */}
       {savedWindowOpen && (
         <aside
-          className="saved-window-panel"
+          className={`popup-window-panel ${isActiveTripOpen ? 'with-active-trip-bar' : ''}`}
           id="favorites-nearby-view"
           aria-label="Favorites"
         >
-          <div className="saved-window-scroll">
+          <div className="popup-window-header">
+            <div className="popup-window-title-group">
+              <Star size={16} fill="currentColor" className="popup-window-icon fav" aria-hidden="true" />
+              <span className="popup-window-title">Favorites</span>
+            </div>
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={() => setSavedWindowOpen(false)}
+              aria-label="Close Favorites"
+            >
+              <X size={15} />
+            </button>
+          </div>
+          <div className="popup-window-scroll">
             <div className="stops-page-inner">
                   {/* Location Status Banner */}
                   {(geoState === 'denied' || geoState === 'outside') && (
@@ -1928,52 +2003,57 @@ export function App() {
         </aside>
       )}
 
-      {/* LOCATION DETAILS & STEP-BY-STEP NAVIGATION VIEW */}
-      {(activeNavigation || selectedLocation) && (
-          <aside
-            className={`stop-drawer-panel ${isDrawerSplit ? 'is-split' : ''} ${
-              isDrawerDragging ? 'is-dragging' : ''
-            } ${!isMobileViewport && isNavPaneCollapsed ? 'is-desktop-collapsed' : ''}`}
-            style={isMobileViewport ? { top: `${effectiveDrawerTop}px` } : undefined}
-            aria-label={activeNavigation ? 'Step-by-Step Directions' : 'Location Details'}
-          >
-            {isMobileViewport && (
-              <div
-                id="sheet-drag-handle"
-                className="sheet-drag-handle"
-                role="slider"
-                aria-label="Drag to resize map split view"
-                aria-orientation="vertical"
-                aria-valuemin={expandedDrawerTop}
-                aria-valuemax={peekDrawerTop}
-                aria-valuenow={effectiveDrawerTop}
-                tabIndex={0}
-                onPointerDown={handleDrawerPointerDown}
-                onPointerMove={handleDrawerPointerMove}
-                onPointerUp={handleDrawerPointerUp}
-                onPointerCancel={handleDrawerPointerUp}
-                onKeyDown={(e) => {
-                  if (e.key === 'ArrowDown') {
-                    e.preventDefault();
-                    const next =
-                      effectiveDrawerTop < halfDrawerTop - 20 ? halfDrawerTop : peekDrawerTop;
-                    setDrawerTopPx(next);
-                    frameMapForSplit(next);
-                  } else if (e.key === 'ArrowUp') {
-                    e.preventDefault();
-                    const next = effectiveDrawerTop > halfDrawerTop + 20 ? halfDrawerTop : null;
-                    setDrawerTopPx(next);
-                  }
-                }}
-              >
-                <span className="sheet-drag-pill" aria-hidden="true" />
-              </div>
-            )}
-            {activeNavigation ? (
+      {/* 3. ROUTE PREVIEW OR LOCATION DETAILS POP-UP WINDOW */}
+      {(previewNavigation || selectedLocation) && !savedWindowOpen && (
+        <aside
+          className={`popup-window-panel ${isActiveTripOpen ? 'with-active-trip-bar' : ''}`}
+          id={previewNavigation ? 'route-preview-popup' : 'location-details-popup'}
+          aria-label={previewNavigation ? 'Route Preview' : 'Location Details'}
+        >
+          <div className="popup-window-header">
+            <div className="popup-window-title-group">
+              {previewNavigation && (
+                <button
+                  type="button"
+                  id="btn-preview-back"
+                  className="icon-btn"
+                  onClick={handleBackFromPreview}
+                  aria-label="Back to location"
+                  title="Back to location"
+                >
+                  <ArrowLeft size={15} />
+                </button>
+              )}
+              {previewNavigation ? (
+                <Navigation size={15} className="popup-window-icon" aria-hidden="true" />
+              ) : (
+                <MapPin size={16} className="popup-window-icon" aria-hidden="true" />
+              )}
+              <span className="popup-window-title">
+                {previewNavigation
+                  ? previewNavigation.destinationLabel ?? previewNavigation.destStation.name
+                  : selectedLocation?.kind === 'station'
+                    ? selectedLocation.station.name
+                    : selectedLocation?.pin.label}
+              </span>
+            </div>
+            <button
+              type="button"
+              id="btn-popup-close"
+              className="icon-btn"
+              onClick={previewNavigation ? handleClosePreview : handleCloseLocationPopup}
+              aria-label={previewNavigation ? 'Close route preview' : 'Close location details'}
+            >
+              <X size={15} />
+            </button>
+          </div>
+          <div className="popup-window-body">
+            {previewNavigation ? (
               <RouteNavigationView
-                option={activeNavigation.option}
-                destStation={activeNavigation.destStation}
-                destinationLabel={activeNavigation.destinationLabel}
+                mode="preview"
+                option={previewNavigation.option}
+                destStation={previewNavigation.destStation}
+                destinationLabel={previewNavigation.destinationLabel}
                 allStationsById={stationById}
                 staticData={staticData}
                 stopsById={staticData?.stops}
@@ -1983,19 +2063,10 @@ export function App() {
                 liveData={liveData}
                 userLocation={userLocation}
                 nowMs={nowMs}
-                isCollapsed={isNavPaneCollapsed}
-                canCollapse={!isMobileViewport}
-                onToggleCollapse={() => {
-                  if (isMobileViewport) {
-                    setDrawerTopPx(isMobileNavPeeked ? null : peekDrawerTop);
-                  } else {
-                    setIsDesktopNavCollapsed((c) => !c);
-                  }
-                }}
-                onBack={handleBackFromNavigation}
-                onClose={handleCloseNavigation}
+                hasActiveTripElsewhere={isActiveTripOpen}
+                onStartTrip={handleStartTrip}
                 onSelectStation={handleSelectStation}
-                onTrackTrain={handleTrackTrainInNavigation}
+                onTrackTrain={handleSelectTrainFromStop}
                 onHighlightExit={setHighlightedExit}
               />
             ) : selectedLocation ? (
@@ -2034,8 +2105,90 @@ export function App() {
                 onUseMidtownDemo={handleUseMidtownDemo}
               />
             ) : null}
-          </aside>
-        )}
+          </div>
+        </aside>
+      )}
+
+      {/* 4. PERSISTENT ACTIVE TRIP SLIDER WINDOW (Only closes on explicit End Trip) */}
+      {activeTrip && (
+        <aside
+          className={`stop-drawer-panel trip-slider-panel ${isDrawerSplit ? 'is-split' : ''} ${
+            isDrawerDragging ? 'is-dragging' : ''
+          } ${!isMobileViewport && isTripSliderCollapsed ? 'is-desktop-collapsed' : ''}`}
+          style={isMobileViewport ? { top: `${effectiveDrawerTop}px` } : undefined}
+          aria-label="Active Trip"
+        >
+          {isMobileViewport && (
+            <div
+              id="sheet-drag-handle"
+              className="sheet-drag-handle"
+              role="slider"
+              aria-label="Drag to resize active trip view"
+              aria-orientation="vertical"
+              aria-valuemin={expandedDrawerTop}
+              aria-valuemax={peekDrawerTop}
+              aria-valuenow={effectiveDrawerTop}
+              tabIndex={0}
+              onPointerDown={handleDrawerPointerDown}
+              onPointerMove={handleDrawerPointerMove}
+              onPointerUp={handleDrawerPointerUp}
+              onPointerCancel={handleDrawerPointerUp}
+              onKeyDown={(e) => {
+                if (e.key === 'ArrowDown') {
+                  e.preventDefault();
+                  const next =
+                    effectiveDrawerTop < halfDrawerTop - 20 ? halfDrawerTop : peekDrawerTop;
+                  setDrawerTopPx(next);
+                  frameMapForSplit(next);
+                } else if (e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  if (hasBrowsingPopup) closeAllBrowsingPopups();
+                  const next = effectiveDrawerTop > halfDrawerTop + 20 ? halfDrawerTop : null;
+                  setDrawerTopPx(next);
+                }
+              }}
+            >
+              <span className="sheet-drag-pill" aria-hidden="true" />
+            </div>
+          )}
+          <RouteNavigationView
+            mode="active"
+            option={activeTrip.option}
+            destStation={activeTrip.destStation}
+            destinationLabel={activeTrip.destinationLabel}
+            allStationsById={stationById}
+            staticData={staticData}
+            stopsById={staticData?.stops}
+            entrances={staticData?.entrances}
+            transferWalkSec={staticData?.transferWalkSec}
+            walkPaths={previewNavigation ? null : navWalkPaths}
+            liveData={liveData}
+            userLocation={userLocation}
+            nowMs={nowMs}
+            tripProgress={activeTripProgress}
+            onTripProgressChange={setActiveTripProgress}
+            isCollapsed={isTripSliderCollapsed}
+            canCollapse={!isMobileViewport}
+            onToggleCollapse={() => {
+              if (hasBrowsingPopup) {
+                closeAllBrowsingPopups();
+                setIsDesktopTripCollapsed(false);
+                setDrawerTopPx(null);
+                return;
+              }
+              if (isMobileViewport) {
+                setDrawerTopPx(isMobileTripPeeked ? null : peekDrawerTop);
+              } else {
+                setIsDesktopTripCollapsed((c) => !c);
+              }
+            }}
+            onEndTrip={handleEndTrip}
+            onSelectStation={handleSelectStation}
+            onTrackTrain={handleTrackTrainInActiveTrip}
+            onHighlightExit={previewNavigation ? undefined : setHighlightedExit}
+          />
+        </aside>
+      )}
 
       {/* ADD / EDIT FAVORITE MODAL */}
       {favoriteModalState && (
